@@ -1,0 +1,227 @@
+"""LLM 客户端：优先调用 OpenAI 兼容接口；离线时使用内置规则 stub 兜底。"""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+from .config import Settings
+from .httpclient import HTTPError, request_json
+from .textutil import extract_quoted_words
+
+
+class LLMError(RuntimeError):
+    pass
+
+
+def parse_json(text: str) -> Any:
+    """解析模型输出的 JSON（容忍 ```json 围栏与前后杂质文本）。"""
+    text = (text or "").strip()
+    if text.startswith("```"):
+        text = text.strip("`").strip()
+        if text.startswith("json"):
+            text = text[4:].lstrip("\n")
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        pass
+    starts = [i for i in (text.find("{"), text.find("[")) if i >= 0]
+    if not starts:
+        raise LLMError("无法从模型输出中解析 JSON")
+    start = min(starts)
+    open_ch, close_ch = text[start], ("}" if text[start] == "{" else "]")
+    depth = 0
+    for i in range(start, len(text)):
+        if text[i] == open_ch:
+            depth += 1
+        elif text[i] == close_ch:
+            depth -= 1
+            if depth == 0:
+                return json.loads(text[start : i + 1])
+    raise LLMError("无法从模型输出中解析 JSON")
+
+
+class LLMClient:
+    def __init__(self, settings: Settings):
+        self.settings = settings
+        self._headers = {"Content-Type": "application/json"}
+        if settings.api_key:
+            self._headers["Authorization"] = f"Bearer {settings.api_key}"
+
+    @property
+    def offline(self) -> bool:
+        return self.settings.offline or not self.settings.api_key
+
+    def chat(self, messages, model=None, json_mode=False, temperature=0.3, max_tokens=4096) -> str:
+        model = model or self.settings.main_model
+        if self.offline:
+            return self._offline_chat(messages)
+        payload = {
+            "model": model,
+            "messages": messages,
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+        }
+        if json_mode:
+            payload["response_format"] = {"type": "json_object"}
+        url = self.settings.api_base_url.rstrip("/") + "/chat/completions"
+        try:
+            data = request_json("POST", url, self._headers, payload)
+        except HTTPError as exc:
+            if json_mode:
+                # 部分网关不支持 response_format：去掉该参数重试一次
+                payload.pop("response_format", None)
+                try:
+                    data = request_json("POST", url, self._headers, payload)
+                except HTTPError as exc2:
+                    raise LLMError(f"LLM 调用失败：{exc2}") from exc2
+            else:
+                raise LLMError(f"LLM 调用失败：{exc}") from exc
+        try:
+            content = data["choices"][0]["message"].get("content") or ""
+        except (KeyError, IndexError, TypeError) as exc:
+            raise LLMError("LLM 响应格式异常") from exc
+        if not content.strip():
+            # 推理模型可能把 token 预算耗在思考上：提高上限、降低温度重试一次
+            retry_payload = dict(payload)
+            retry_payload["max_tokens"] = max(payload.get("max_tokens", 4096), 4096)
+            retry_payload["temperature"] = 0.1
+            try:
+                data = request_json("POST", url, self._headers, retry_payload)
+                content = data["choices"][0]["message"].get("content") or ""
+            except (HTTPError, KeyError, IndexError, TypeError) as exc:
+                raise LLMError("模型返回空内容") from exc
+            if not content.strip():
+                raise LLMError("模型返回空内容")
+        return content
+
+    def chat_json(self, messages, model=None, **kwargs) -> Any:
+        return parse_json(self.chat(messages, model=model, json_mode=True, **kwargs))
+
+    # ------------------------------------------------------------------ 离线 stub
+    def _offline_chat(self, messages) -> str:
+        system = "\n".join(m.get("content", "") for m in messages if m.get("role") == "system")
+        user = "\n".join(m.get("content", "") for m in messages if m.get("role") == "user")
+        if "提炼" in system:
+            return json.dumps({"memories": self._offline_extract(system, user)}, ensure_ascii=False)
+        if "校验" in system:
+            return "{}"
+        return self._offline_reply(system, user)
+
+    def _offline_extract(self, system: str, user: str) -> list[dict]:
+        try:
+            data = json.loads(user)
+        except Exception:
+            data = {}
+        draft = str(data.get("draft", ""))
+        final = str(data.get("final_reply", ""))
+        msg = str(data.get("customer_msg", ""))
+        mems: list[dict] = []
+        if "48 小时" in final or "48小时内" in final:
+            mems.append({"type": "rule", "scope": "cs_policy", "content": "发货时效统一口径：'订单将在48小时内发出'", "confidence": 0.95, "shared": True})
+        if "24 小时" in final or "24小时内" in final:
+            mems.append({"type": "rule", "scope": "cs_policy", "content": "发货时效统一口径：'订单将在24小时内发出'", "confidence": 0.95, "shared": True})
+        if "亲" in final:
+            mems.append({"type": "preference", "scope": "cs_style", "content": "称呼用'亲'，语气亲切", "confidence": 0.9})
+        if "不好意思" in final or "久等" in final:
+            mems.append({"type": "preference", "scope": "cs_style", "content": "先道歉安抚情绪（如'不好意思让您久等了'），再解释信息", "confidence": 0.9})
+        if "请耐心等待" in draft and "请耐心等待" not in final:
+            mems.append({"type": "taboo", "scope": "cs_policy", "content": "禁用'请耐心等待'等敷衍话术", "confidence": 0.85, "shared": True})
+        if any(k in msg for k in ("投诉", "欺诈", "诈骗", "货不对板", "假货", "骗人")):
+            mems.append({"type": "workflow", "scope": "cs_policy", "content": "投诉类流程：先道歉 → 查单 → 给方案 → 补偿", "confidence": 0.9, "shared": True})
+        return mems
+
+    def _offline_reply(self, system: str, user: str) -> str:
+        customer_msg = self._find_after(system, "顾客消息：", "\n请生成回复草稿") or user
+        policy_block = self._policy_text(system)
+        policy_phrase = None
+        if "24 小时" in policy_block or "24小时内" in policy_block:
+            policy_phrase = "将在24小时内发出"
+        elif "48 小时" in policy_block or "48小时内" in policy_block:
+            policy_phrase = "将在48小时内发出"
+        apology = ("先道歉" in system) or ("道歉安抚" in system) or ("不好意思" in system)
+        call_qin = "称呼用'亲'" in system
+        workflow = "补偿" in policy_block and "投诉" in customer_msg
+        taboo_words = self._taboo_from_prompt(system)
+        order_status = self._find_after(system, "状态：", "，")
+        logistics_node = self._latest_node(system)
+        product_name = self._find_after(system, "商品：", "，")
+        price = self._find_after(system, "价格：", "元")
+        color = self._find_after(system, "颜色：", "，")
+        greet_parts: list[str] = []
+        body_parts: list[str] = []
+        if call_qin:
+            greet_parts.append("亲")
+        if apology:
+            greet_parts.append("不好意思让您久等了～")
+        if any(k in customer_msg for k in ("投诉", "欺诈", "诈骗", "货不对板", "假货", "骗人")):
+            body_parts.append("非常抱歉给您带来不便！我已经为您核实，")
+            if order_status:
+                body_parts.append(f"您的订单{order_status}。")
+            if workflow:
+                body_parts.append("我们会根据情况为您提供补偿方案。")
+            body_parts.append("请您留下联系方式，我们会优先跟进处理。")
+        elif "退货" in customer_msg or "退款" in customer_msg or "换货" in customer_msg:
+            body_parts.append("您的订单符合相应政策，可在订单页提交申请，我们会尽快审核处理。")
+        elif "优惠" in customer_msg or "便宜" in customer_msg or "打折" in customer_msg or "价格" in customer_msg:
+            body_parts.append("目前暂无额外优惠，您可以关注店铺活动，已为您登记提醒。")
+        elif any(k in customer_msg for k in ("有货", "颜色", "库存", "规格", "尺寸", "型号", "商品")):
+            color_txt = f"{color}款有货" if color else "现货充足"
+            body_parts.append(f"该商品{color_txt}，价格{price}元，欢迎下单～")
+        else:
+            if policy_phrase:
+                body_parts.append(f"您的订单{policy_phrase}。")
+            if order_status:
+                body_parts.append(f"订单状态：{order_status}。")
+            if order_status == "待发货":
+                body_parts.append("您的订单正在处理中，请留意发货通知。")
+            else:
+                body_parts.append(f"目前物流{logistics_node}，请您留意物流更新。")
+            if not taboo_words:
+                body_parts.append("请耐心等待。")
+        body_parts.append("如需其他帮助，欢迎随时联系我们。")
+        greeting = "，".join(greet_parts)
+        sep = "" if greeting.endswith("～") else "，"
+        reply = (greeting + sep if greeting and body_parts else greeting) + "".join(body_parts)
+        for w in taboo_words:
+            reply = reply.replace(w, "我们后续会为您跟进")
+        return reply
+
+    @staticmethod
+    def _policy_text(text: str) -> str:
+        if "【团队业务口径】" not in text:
+            return ""
+        seg = text.split("【团队业务口径】", 1)[1]
+        return seg.split("\n\n", 1)[0]
+
+    @staticmethod
+    def _taboo_from_prompt(text: str) -> list[str]:
+        if "【禁忌词】" not in text:
+            return []
+        seg = text.split("【禁忌词】", 1)[1].split("\n\n", 1)[0]
+        return extract_quoted_words(seg)
+
+    @staticmethod
+    def _latest_node(text: str) -> str:
+        idx = text.find("物流轨迹：")
+        if idx < 0:
+            return "运输中"
+        rest = text[idx + len("物流轨迹：") :]
+        end = rest.find("\n")
+        if end >= 0:
+            rest = rest[:end]
+        nodes = [n for n in rest.split("；") if n.strip()]
+        if not nodes:
+            return "运输中"
+        return nodes[-1].split("（")[0].strip() or "运输中"
+
+    @staticmethod
+    def _find_after(text: str, key: str, end: str) -> str:
+        idx = text.find(key)
+        if idx < 0:
+            return ""
+        rest = text[idx + len(key) :]
+        end_idx = rest.find(end)
+        if end_idx < 0:
+            end_idx = len(rest)
+        return rest[:end_idx].strip()

@@ -1,0 +1,10 @@
+.env*
+!.env.example
+.codex/
+__pycache__/
+*.pyc
+*.log
+data/*.db
+data/*.db-wal
+data/*.db-shm
+data/*.json
