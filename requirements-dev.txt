@@ -1,3 +1,3 @@
 -r requirements.txt
-# 测试依赖（tests/ 下的回归用例）
+# Test dependencies for the regression suite under tests/.
 pytest>=8.0

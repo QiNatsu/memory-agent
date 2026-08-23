@@ -45,7 +45,7 @@ CSS = """
 }
 html, body, [class*="css"] { font-family:var(--font-sans); }
 .stApp { background:var(--color-background); }
-.block-container { max-width:1320px; padding-top:var(--space-3); padding-bottom:var(--space-8); }
+.block-container { max-width:1320px; padding-top:52px; padding-bottom:var(--space-8); }
 
 /* 顶栏：从 26px 大 hero 压成一条 56px 状态栏，首屏留给数据 */
 .topbar { display:flex; align-items:center; justify-content:space-between; gap:var(--space-4);
@@ -423,11 +423,22 @@ def render_workbench(agent, agent_id: str) -> None:
     # 评分入口必须在提前 return 之前渲染
     render_rating(agent, agent_id)
 
+    pending_sample = st.session_state.pop("pending_sample", None)
+    if pending_sample:
+        st.session_state["ticket_msg"] = pending_sample
+        st.session_state["msg_input"] = pending_sample
+        with st.spinner("生成中…"):
+            st.session_state["ticket"] = agent.run_ticket(pending_sample, agent_id=agent_id)
+
+    if "msg_input" not in st.session_state:
+        st.session_state["msg_input"] = st.session_state.get("ticket_msg", "")
+    if st.session_state.pop("input_warning", False):
+        st.warning("请先输入顾客消息（输入后按 Ctrl+Enter 提交）。")
+
     col_msg, col_btn = st.columns([5, 1])
     with col_msg:
         msg = st.text_area(
             "顾客消息",
-            value=st.session_state.get("ticket_msg", ""),
             height=88,
             key="msg_input",
             help="输入完成后按 Ctrl+Enter 提交，再点「生成草稿」。",
@@ -442,18 +453,19 @@ def render_workbench(agent, agent_id: str) -> None:
                     st.session_state["ticket"] = agent.run_ticket(msg, agent_id=agent_id)
                 st.rerun()
             else:
-                st.warning("请先输入顾客消息（输入后按 Ctrl+Enter 提交）。")
+                st.session_state["input_warning"] = True
+                st.session_state.pop("ticket", None)
+                st.rerun()
 
     sample_cols = st.columns(len(SAMPLES) + 1)
     with sample_cols[0]:
         st.caption("示例场景")
+    def queue_sample(sample_text: str) -> None:
+        st.session_state["pending_sample"] = sample_text
+
     for col, (label, sample) in zip(sample_cols[1:], SAMPLES.items()):
         with col:
-            if st.button(label, width='stretch'):
-                st.session_state["ticket_msg"] = sample
-                with st.spinner("生成中…"):
-                    st.session_state["ticket"] = agent.run_ticket(sample, agent_id=agent_id)
-                st.rerun()
+            st.button(label, width='stretch', on_click=queue_sample, args=(sample,))
 
     ticket = st.session_state.get("ticket")
     if not ticket:

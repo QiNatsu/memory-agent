@@ -1,5 +1,5 @@
 python-dotenv>=1.0,<2
 numpy>=1.24,<3
 streamlit>=1.40,<2
-# ui.py 直接 import pandas（仪表盘表格与图表），不能只靠 streamlit 传递依赖
+# ui.py imports pandas directly for dashboard tables/charts.
 pandas>=2.0,<3
