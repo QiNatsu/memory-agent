@@ -1,4 +1,4 @@
-"""客服工作台 Web 界面（Streamlit）。
+"""客服工作台 Web 界面（Streamlit）—— 优化版。
 
 运行：streamlit run app/ui.py
 """
@@ -21,6 +21,39 @@ from app.config import Settings  # noqa: E402
 
 st.set_page_config(page_title="记忆回响 · 客服工作台", page_icon="🎧", layout="wide")
 
+CSS = """
+<style>
+html, body, [class*="css"] { font-family:"Microsoft YaHei","PingFang SC","Segoe UI",sans-serif; }
+.stApp { background:#f6f8fb; }
+.block-container { padding-top:1.1rem; padding-bottom:2.5rem; max-width:1200px; }
+.hero { background:linear-gradient(135deg,#1f6feb 0%,#6f42c1 100%); color:#fff; border-radius:16px; padding:20px 26px; margin-bottom:18px; box-shadow:0 4px 14px rgba(31,111,235,.18); }
+.hero h1 { margin:0; font-size:1.45rem; font-weight:700; letter-spacing:.5px; }
+.hero p { margin:6px 0 0; opacity:.92; font-size:.9rem; }
+.card { background:#fff; border:1px solid #e6eaf2; border-radius:14px; padding:16px 18px; margin-bottom:14px; box-shadow:0 1px 3px rgba(16,24,40,.05); }
+.card-title { font-size:.92rem; font-weight:700; color:#334155; margin-bottom:10px; }
+.draft-box { background:#f8fafc; border:1px solid #e2e8f0; border-radius:10px; padding:12px 14px; white-space:pre-wrap; line-height:1.75; color:#1e293b; font-size:.95rem; }
+.badge { display:inline-block; padding:2px 11px; border-radius:999px; font-size:.76rem; font-weight:700; color:#fff; margin-right:6px; vertical-align:middle; }
+.chip { display:inline-block; padding:3px 12px; border-radius:999px; font-size:.8rem; font-weight:600; margin:2px 4px 2px 0; }
+.chip-ok { background:#ecfdf5; color:#059669; border:1px solid #a7f3d0; }
+.chip-skip { background:#f1f5f9; color:#64748b; border:1px solid #e2e8f0; }
+.chip-miss { background:#fef2f2; color:#dc2626; border:1px solid #fecaca; }
+.chip-taboo { background:#fff1f2; color:#e11d48; border:1px solid #fecdd3; }
+.stat-box { background:#fff; border:1px solid #e6eaf2; border-radius:12px; padding:10px 12px; text-align:center; box-shadow:0 1px 2px rgba(16,24,40,.04); }
+.stat-label { color:#64748b; font-size:.74rem; margin-bottom:2px; }
+.stat-value { font-size:1.12rem; font-weight:700; color:#0f172a; }
+.memory-row { display:flex; align-items:flex-start; gap:8px; padding:8px 0; border-bottom:1px dashed #eef2f7; font-size:.9rem; }
+.memory-row:last-child { border-bottom:none; }
+.memory-content { color:#1e293b; line-height:1.6; flex:1; }
+.memory-meta { color:#94a3b8; font-size:.76rem; white-space:nowrap; }
+.sidebar-foot { margin-top:22px; padding-top:12px; border-top:1px solid #e6eaf2; color:#94a3b8; font-size:.75rem; }
+.stButton > button { border-radius:10px; font-weight:600; }
+.stButton > button[kind="primary"] { background:#1f6feb; }
+div[data-testid="stRadio"] > div { gap:.25rem; }
+</style>
+"""
+
+st.markdown(CSS, unsafe_allow_html=True)
+
 AGENTS = {
     "agent_01": "林小满",
     "agent_02": "陈思",
@@ -35,6 +68,41 @@ SAMPLES = {
     "售后投诉": "太慢了！都三天了还没到，我要投诉！订单号 ORD-20260805",
 }
 
+INTENT_META = {
+    "logistics": ("物流", "#1f6feb"),
+    "refund": ("退换货", "#f59e0b"),
+    "complaint": ("投诉", "#e11d48"),
+    "product": ("产品", "#10b981"),
+    "price": ("价格", "#8b5cf6"),
+    "general": ("通用", "#64748b"),
+}
+
+TYPE_META = {
+    "rule": ("口径", "#1f6feb"),
+    "preference": ("风格", "#8b5cf6"),
+    "taboo": ("禁忌", "#e11d48"),
+    "workflow": ("流程", "#f59e0b"),
+    "fact": ("事实", "#10b981"),
+}
+
+
+def badge(text: str, color: str) -> str:
+    return f'<span class="badge" style="background:{color}">{text}</span>'
+
+
+def intent_badge(intent: str) -> str:
+    label, color = INTENT_META.get(intent, INTENT_META["general"])
+    return badge(label, color)
+
+
+def type_tag(ttype: str) -> str:
+    label, color = TYPE_META.get(ttype, (ttype, "#64748b"))
+    return badge(label, color)
+
+
+def card(title: str, body_html: str) -> str:
+    return f'<div class="card"><div class="card-title">{title}</div>{body_html}</div>'
+
 
 @st.cache_resource
 def get_agent(offline: bool):
@@ -44,21 +112,59 @@ def get_agent(offline: bool):
     return build_agent(settings)
 
 
-def memory_card(memories: list) -> None:
-    if not memories:
-        st.caption("（本次未参考任何记忆）")
-        return
-    for m in memories:
-        owner = "团队" if m.get("shared") else "个人"
-        st.markdown(
-            f"- `[{m['type']}]` {m['content']}  "
-            f"<span style='color:#888;font-size:0.85em'>（score {m.get('_score', 0):.2f} · {owner}）</span>",
-            unsafe_allow_html=True,
-        )
+def render_hero() -> None:
+    st.markdown(
+        """
+<div class="hero">
+  <h1>🎧 记忆回响 · 客服工作台</h1>
+  <p>电商客服反馈记忆 Agent ｜ 输入顾客消息 → 生成草稿 → 编辑后采纳，系统自动记住偏好</p>
+</div>
+""",
+        unsafe_allow_html=True,
+    )
+
+
+def render_sidebar() -> tuple:
+    with st.sidebar:
+        st.markdown("### 🎧 记忆回响")
+        st.caption("电商客服 · 反馈记忆 Agent")
+        mode = st.radio("运行模式", ["离线规则", "在线 API"], index=0, horizontal=True)
+        offline = mode == "离线规则"
+        agent_id = st.selectbox("当前客服", list(AGENTS.keys()), format_func=lambda k: f"{AGENTS[k]}（{k}）")
+        agent = get_agent(offline)
+        stats = agent.memory.stats(agent_id)
+        st.divider()
+        st.markdown(f"**记忆统计** · 共 {stats['total']} 条")
+        if stats["by_type"]:
+            chips = "".join(type_tag(k) for k, v in stats["by_type"].items())
+            st.markdown(chips + f"&nbsp;<span style='color:#94a3b8;font-size:.78rem'>（{dict(stats['by_type'])}）</span>", unsafe_allow_html=True)
+        else:
+            st.caption("（暂无记忆）")
+        if st.button("🔄 重置记忆库", width='stretch'):
+            st.session_state["confirm_reset"] = True
+        if st.session_state.get("confirm_reset"):
+            st.warning("将清空全部记忆（演示数据可重新生成），确认？")
+            c1, c2 = st.columns(2)
+            with c1:
+                if st.button("确认清空", width='stretch'):
+                    agent.memory.close()
+                    for suffix in ("", "-wal", "-shm"):
+                        p = ROOT / "data" / ("workbench.db" + suffix)
+                        if p.exists():
+                            p.unlink()
+                    st.cache_resource.clear()
+                    st.session_state["confirm_reset"] = False
+                    st.rerun()
+            with c2:
+                if st.button("取消", width='stretch'):
+                    st.session_state["confirm_reset"] = False
+                    st.rerun()
+        st.markdown('<div class="sidebar-foot">DUT Hackathon S2 · 七牛云赛道<br>Challenge 04 · 反馈记忆 Agent</div>', unsafe_allow_html=True)
+    return agent, agent_id
 
 
 def render_workbench(agent, agent_id: str) -> None:
-    st.subheader("工单处理")
+    st.markdown("### 工单处理")
     col_msg, col_btn = st.columns([4, 1])
     with col_msg:
         msg = st.text_area(
@@ -72,7 +178,7 @@ def render_workbench(agent, agent_id: str) -> None:
     with col_btn:
         st.write("")
         st.write("")
-        if st.button("⚡ 生成草稿", type="primary", use_container_width=True):
+        if st.button("⚡ 生成草稿", type="primary", width='stretch'):
             if msg.strip():
                 st.session_state["ticket_msg"] = msg
                 st.session_state["ticket"] = agent.run_ticket(msg, agent_id=agent_id)
@@ -82,59 +188,78 @@ def render_workbench(agent, agent_id: str) -> None:
     sample_cols = st.columns(len(SAMPLES))
     for col, (label, sample) in zip(sample_cols, SAMPLES.items()):
         with col:
-            if st.button(label, use_container_width=True):
+            if st.button(label, width='stretch'):
                 st.session_state["ticket_msg"] = sample
                 st.session_state["ticket"] = agent.run_ticket(sample, agent_id=agent_id)
                 st.rerun()
 
     ticket = st.session_state.get("ticket")
     if not ticket:
-        st.info("输入顾客消息后生成回复草稿。")
+        st.markdown(card("使用说明", "<p style='color:#64748b;margin:0'>输入顾客消息（或点示例按钮）→ 生成草稿 → 满意点「一键采纳」，不满意点「编辑后采纳」让系统记住你的改法。</p>"), unsafe_allow_html=True)
         return
 
     st.divider()
-    st.caption(f"本次实际读取的顾客消息：{st.session_state.get('ticket_msg', '')[:60]}……")
-    m1, m2, m3, m4 = st.columns(4)
-    m1.metric("意图", {"logistics": "物流", "refund": "退换货", "complaint": "投诉", "product": "产品", "price": "价格", "general": "通用"}.get(ticket.intent, ticket.intent))
-    m2.metric("参考记忆", len(ticket.memories))
-    m3.metric("耗时", f"{ticket.latency_ms}ms")
-    m4.metric("约 token", ticket.token_estimate)
+    st.caption(f"本次实际读取的顾客消息：{st.session_state.get('ticket_msg', '')[:80]}")
+    c1, c2, c3, c4 = st.columns(4)
+    with c1:
+        st.markdown(f'<div class="stat-box"><div class="stat-label">意图</div><div class="stat-value">{intent_badge(ticket.intent)}</div></div>', unsafe_allow_html=True)
+    with c2:
+        st.markdown(f'<div class="stat-box"><div class="stat-label">参考记忆</div><div class="stat-value">{len(ticket.memories)} 条</div></div>', unsafe_allow_html=True)
+    with c3:
+        st.markdown(f'<div class="stat-box"><div class="stat-label">耗时</div><div class="stat-value">{ticket.latency_ms}ms</div></div>', unsafe_allow_html=True)
+    with c4:
+        st.markdown(f'<div class="stat-box"><div class="stat-label">约 token</div><div class="stat-value">{ticket.token_estimate}</div></div>', unsafe_allow_html=True)
 
     ctx = ticket.context
     order = ctx.get("order")
     if order:
-        st.caption(f"工具上下文：订单 {order['order_id']}（{order['status']}，¥{order['amount']}） · 商品 {ctx.get('product', {}).get('name', '-')}")
+        product = ctx.get("product", {})
+        st.caption(f"工具上下文：订单 {order['order_id']}（{order['status']}，¥{order['amount']}） · 商品 {product.get('name', '-')}")
 
-    st.markdown("**回复草稿**")
-    st.code(ticket.draft, language=None)
+    st.markdown(card("回复草稿", f'<div class="draft-box">{ticket.draft}</div>'), unsafe_allow_html=True)
 
-    st.markdown("**本次参考记忆**")
-    memory_card(ticket.memories)
+    memory_html = ""
+    if ticket.memories:
+        rows = []
+        for m in ticket.memories:
+            owner = "团队" if m.get("shared") else "个人"
+            score = f"score {m.get('_score', 0):.2f} · {owner}"
+            rows.append(f'<div class="memory-row">{type_tag(m["type"])}<span class="memory-content">{m["content"]}</span><span class="memory-meta">{score}</span></div>')
+        memory_html = "".join(rows)
+    else:
+        memory_html = "<p style='color:#94a3b8;margin:0'>（本次未参考任何记忆）</p>"
+    st.markdown(card("本次参考记忆", memory_html), unsafe_allow_html=True)
 
     v = ticket.verify
-    st.markdown("**校验报告**")
-    st.write(f"✅ 应用 {len(v['applied'])} 条 · ⏭ 不适用 {len(v['skipped'])} 条 · ❌ 遗漏 {len(v['missed'])} 条 · 🚫 禁忌词 {v['taboo_hit'] or '无'}")
+    chips = ""
+    chips += f'<span class="chip chip-ok">✅ 应用 {len(v["applied"])} 条</span>'
+    chips += f'<span class="chip chip-skip">⏭ 不适用 {len(v["skipped"])} 条</span>'
+    chips += f'<span class="chip chip-miss">❌ 遗漏 {len(v["missed"])} 条</span>'
+    taboo_text = "、".join(v["taboo_hit"]) if v["taboo_hit"] else "无"
+    chips += f'<span class="chip chip-taboo">🚫 禁忌词：{taboo_text}</span>'
+    miss_details = ""
     if v["missed"]:
-        for item in v["missed"]:
-            st.warning(f"未应用：{item['content']}（{item['reason']}）")
+        miss_details = "<ul style='margin:8px 0 0;padding-left:18px;color:#b91c1c;font-size:.85rem'>" + "".join(f"<li>{m['content']}（{m['reason']}）</li>" for m in v["missed"]) + "</ul>"
+    st.markdown(card("校验报告", chips + miss_details), unsafe_allow_html=True)
 
     st.divider()
     c1, c2 = st.columns(2)
     with c1:
-        if st.button("✅ 一键采纳（记忆强化）", use_container_width=True):
+        if st.button("✅ 一键采纳（记忆强化）", type="primary", width='stretch'):
             agent.adopt(ticket, agent_id=agent_id)
             st.session_state.pop("ticket", None)
-            st.success("已采纳，命中记忆已强化。")
+            st.toast("已采纳，命中记忆已强化 🎉")
             st.rerun()
     with c2:
-        if st.button("✏️ 编辑后采纳", use_container_width=True):
+        if st.button("✏️ 编辑后采纳", width='stretch'):
             st.session_state["editing"] = True
             st.session_state["edit_draft"] = ticket.draft
             st.rerun()
 
     if st.session_state.get("editing"):
-        edited = st.text_area("修改后的最终回复", value=st.session_state.get("edit_draft", ""), height=140)
-        if st.button("保存并提炼记忆", type="primary"):
+        st.markdown("### 修改草稿")
+        edited = st.text_area("修改后的最终回复", value=st.session_state.get("edit_draft", ""), height=140, help="这是系统要记住的「你的改法」，输入后按 Ctrl+Enter 提交。")
+        if st.button("💾 保存并提炼记忆", type="primary"):
             if edited.strip() and edited != ticket.draft:
                 fb = agent.on_feedback(
                     st.session_state.get("ticket_msg", ""),
@@ -144,7 +269,7 @@ def render_workbench(agent, agent_id: str) -> None:
                     source_ticket="workbench",
                 )
                 new = fb["written"]["inserted"] + fb["written"]["updated"]
-                st.success(f"已沉淀/更新 {len(new)} 条记忆：{len(fb['candidates'])} 个候选")
+                st.toast(f"已沉淀/更新 {len(new)} 条记忆 🎯")
                 st.session_state.pop("ticket", None)
                 st.session_state.pop("editing", None)
                 st.rerun()
@@ -153,35 +278,28 @@ def render_workbench(agent, agent_id: str) -> None:
 
 
 def render_memory_library(agent, agent_id: str) -> None:
-    st.subheader("记忆库")
+    st.markdown("### 记忆库")
     rows = agent.memory.list_active(agent_id)
     if not rows:
-        st.info("暂无记忆。")
+        st.info("暂无记忆。在「客服工作台」编辑并采纳草稿后，记忆会沉淀在这里。")
         return
-    df = [
-        {
-            "ID": r["id"],
-            "类型": r["type"],
-            "归属": "团队" if r["shared"] else "个人",
-            "内容": r["content"],
-            "置信度": round(r["confidence"], 2),
-            "版本": r["version"],
-            "命中": r["hit_count"],
-        }
-        for r in rows
-    ]
-    st.dataframe(df, use_container_width=True, hide_index=True)
-
+    df = pd.DataFrame(
+        [
+            {"ID": r["id"], "类型": r["type"], "归属": "团队" if r["shared"] else "个人", "内容": r["content"], "置信度": round(r["confidence"], 2), "版本": r["version"], "命中": r["hit_count"]}
+            for r in rows
+        ]
+    )
+    st.dataframe(df, width='stretch', hide_index=True)
     ids = {r["id"]: r["content"] for r in rows}
     mid = st.selectbox("选择要删除的记忆", list(ids.keys()), format_func=lambda i: f"#{i} {ids[i][:30]}...")
     if st.button("🗑 删除该记忆（软删除）"):
         agent.memory.delete(int(mid))
-        st.success(f"记忆 #{mid} 已标记为废弃。")
+        st.toast(f"记忆 #{mid} 已标记为废弃")
         st.rerun()
 
 
 def render_dashboard(agent, agent_id: str) -> None:
-    st.subheader("记忆仪表盘")
+    st.markdown("### 记忆仪表盘")
     report_path = ROOT / "data" / "eval_report.json"
     if not report_path.exists():
         st.info("还没有评测数据。先运行 `python scripts/evaluate.py` 生成 data/eval_report.json。")
@@ -197,7 +315,7 @@ def render_dashboard(agent, agent_id: str) -> None:
     c5, c6, c7, c8 = st.columns(4)
     c5.metric("延迟增量", f"{m.get('latency_delta_ms', 0):.0f}ms")
     c6.metric("禁忌词识别率", f"{report.get('taboo_detect_rate', 0) * 100:.0f}%")
-    c7.metric("最终记忆数", int(m.get("final_memory_count", 0)))
+    c7.metric("记忆利用率", f"{m.get('memory_utilization', 0) * 100:.0f}%")
     base_rate = report.get("baseline_intervention_rate")
     c8.metric("对照组介入率", "—" if base_rate is None else f"{base_rate * 100:.0f}%")
 
@@ -220,15 +338,16 @@ def render_dashboard(agent, agent_id: str) -> None:
             ]
         )
         st.markdown("**逐轮明细**")
-        st.dataframe(df, use_container_width=True, hide_index=True)
+        st.dataframe(df, width='stretch', hide_index=True)
         st.markdown("**成本与记忆增长趋势**")
         chart = df[["轮次", "token", "延迟ms", "记忆数"]].set_index("轮次")
         st.line_chart(chart[["token", "记忆数"]])
-        st.caption("token 为每轮估算；记忆数为该轮结束后记忆库规模。")
 
     st.markdown("**实时记忆库**")
     stats = agent.memory.stats(agent_id)
-    st.write(stats["by_type"] or "（空）")
+    if stats["by_type"]:
+        chips = "".join(type_tag(k) for k in stats["by_type"].keys())
+        st.markdown(chips, unsafe_allow_html=True)
     rows = agent.memory.list_active(agent_id)
     if rows:
         live = pd.DataFrame(
@@ -237,44 +356,11 @@ def render_dashboard(agent, agent_id: str) -> None:
                 for r in rows
             ]
         )
-        st.dataframe(live, use_container_width=True, hide_index=True)
-
-
-def render_sidebar() -> tuple:
-    with st.sidebar:
-        st.title("🎧 记忆回响")
-        st.caption("电商客服 · 反馈记忆 Agent")
-        mode = st.radio("运行模式", ["离线规则", "在线 API"], index=0)
-        offline = mode == "离线规则"
-        agent_id = st.selectbox("当前客服", list(AGENTS.keys()), format_func=lambda k: f"{AGENTS[k]}（{k}）")
-        agent = get_agent(offline)
-        stats = agent.memory.stats(agent_id)
-        st.divider()
-        st.markdown(f"**记忆统计**：共 {stats['total']} 条")
-        st.write(stats["by_type"] or "（空）")
-        if st.button("🔄 重置记忆库", use_container_width=True):
-            st.session_state["confirm_reset"] = True
-        if st.session_state.get("confirm_reset"):
-            st.warning("将清空全部记忆（演示数据可重新生成），确认？")
-            c1, c2 = st.columns(2)
-            with c1:
-                if st.button("确认清空"):
-                    agent.memory.close()
-                    for suffix in ("", "-wal", "-shm"):
-                        p = ROOT / "data" / ("workbench.db" + suffix)
-                        if p.exists():
-                            p.unlink()
-                    st.cache_resource.clear()
-                    st.session_state["confirm_reset"] = False
-                    st.rerun()
-            with c2:
-                if st.button("取消"):
-                    st.session_state["confirm_reset"] = False
-                    st.rerun()
-    return agent, agent_id
+        st.dataframe(live, width='stretch', hide_index=True)
 
 
 def main() -> None:
+    render_hero()
     agent, agent_id = render_sidebar()
     tab_work, tab_mem, tab_dash = st.tabs(["客服工作台", "记忆库", "记忆仪表盘"])
     with tab_work:
