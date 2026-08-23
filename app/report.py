@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 
 
-def build_report(memory, agent_id: str) -> dict:
+def build_report(memory, agent_id: str, offline: bool | None = None) -> dict:
     """收集报告数据（不写文件，便于 UI 展示与下载）。"""
     mems = memory.list_active(agent_id)
     fb = memory.feedback_stats(agent_id)
@@ -22,6 +22,7 @@ def build_report(memory, agent_id: str) -> dict:
     return {
         "generated_at": datetime.now().isoformat(timespec="seconds"),
         "agent_id": agent_id,
+        "basis": None if offline is None else ("rule_baseline" if offline else "model"),
         "memory_count": len(mems),
         "by_type": by_type,
         "by_scope": by_scope,
@@ -36,6 +37,13 @@ def build_report(memory, agent_id: str) -> dict:
 def render_markdown(data: dict) -> str:
     lines = ["# 记忆回响 · 学习情况与顾客反馈报告", ""]
     lines.append(f"> 生成时间：{data['generated_at']} ｜ 客服：{data['agent_id']}")
+    if data.get("basis") == "rule_baseline":
+        lines.append(">")
+        lines.append("> ⚠️ **运行口径：离线规则基线**。草稿由内置规则生成，非真实模型输出；")
+        lines.append("> 本报告反映记忆的存取与反馈链路，不代表模型能力。")
+    elif data.get("basis") == "model":
+        lines.append(">")
+        lines.append("> 运行口径：在线真实模型。")
     lines.append("")
     lines.append("## 一、记忆学习情况")
     lines.append(f"- 记忆总数：**{data['memory_count']}** 条")

@@ -168,15 +168,23 @@ def fmt(records: list[dict]) -> str:
     if report_path.exists():
         rep = json.loads(report_path.read_text(encoding="utf-8"))
         m = rep.get("metrics", {})
+
+        def pct(value) -> str:
+            return "不适用" if value is None else f"{value * 100:.0f}%"
+
+        def num(value, unit: str = "") -> str:
+            return "不适用" if value is None else f"{value:.0f}{unit}"
+
         lines.append("")
         lines.append("## 整体评测指标（evaluate.py）")
-        lines.append(f"- R3-R5 人工介入率：{m.get('intervention_rate_r3_5', 0) * 100:.0f}%")
-        lines.append(f"- 口径一致性：{m.get('policy_consistency', 0) * 100:.0f}%")
-        lines.append(f"- 记忆准确使用率：{m.get('memory_accuracy', 0) * 100:.0f}%")
-        lines.append(f"- 记忆利用率：{m.get('memory_utilization', 0) * 100:.0f}%")
-        lines.append(f"- 禁忌词识别率：{rep.get('taboo_detect_rate', 0) * 100:.0f}%（误报 {rep.get('taboo_false_positive', 0)}）")
-        lines.append(f"- 额外 token/工单：{m.get('extra_token_per_ticket', 0):.0f}")
-        lines.append(f"- 延迟增量：{m.get('latency_delta_ms', 0):.0f}ms")
+        lines.append(f"- 评测口径：{rep.get('basis_note', '未标注')}")
+        lines.append(f"- R3-R5 人工介入率：{pct(m.get('intervention_rate_r3_5'))}")
+        lines.append(f"- 口径一致性：{pct(m.get('policy_consistency'))}")
+        lines.append(f"- 记忆准确使用率：{pct(m.get('memory_accuracy'))}")
+        lines.append(f"- 记忆利用率：{pct(m.get('memory_utilization'))}（沉淀 {m.get('learned_total', 0)} 条）")
+        lines.append(f"- 禁忌词识别率：{pct(rep.get('taboo_detect_rate'))}（误报 {rep.get('taboo_false_positive', 0)}）")
+        lines.append(f"- 额外 token/工单：{num(m.get('extra_token_per_ticket'))}")
+        lines.append(f"- 延迟增量：{num(m.get('latency_delta_ms'), 'ms')}")
     return "\n".join(lines)
 
 

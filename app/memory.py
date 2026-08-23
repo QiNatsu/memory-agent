@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import threading
 from datetime import datetime
 
@@ -35,6 +36,23 @@ _TYPE_HINTS = {
 }
 _VALID_TYPES = {"preference", "rule", "workflow", "taboo", "fact"}
 _VALID_SCOPES = ("cs_style", "cs_policy")
+
+log = logging.getLogger(__name__)
+
+# 记忆内容 → 适用意图。用于把 scope 打分从常数变成真实的相关性信号。
+_INTENT_KEYWORDS: dict[str, tuple[str, ...]] = {
+    "logistics": ("发货", "时效", "物流", "快递", "运输", "小时内", "揽收", "派送", "签收", "运单"),
+    "refund": ("退货", "退款", "换货", "七天无理由", "退换", "寄回"),
+    "complaint": ("投诉", "补偿", "道歉", "安抚", "货不对板", "不符", "差评", "升级"),
+    "price": ("优惠", "价格", "折扣", "优惠券", "降价", "活动"),
+    "product": ("库存", "颜色", "规格", "尺寸", "型号", "有货", "材质"),
+}
+
+
+def _content_intents(content: str) -> set[str]:
+    """一条记忆内容命中的意图集合（可能为空 = 通用）。"""
+    text = normalize(content)
+    return {intent for intent, words in _INTENT_KEYWORDS.items() if any(w in text for w in words)}
 
 
 def normalize_candidate(cand: dict) -> dict:
@@ -77,42 +95,117 @@ class MemoryStore:
 
     # ------------------------------------------------------------- 写入
     def add_candidates(self, candidates: list[dict], agent_id: str) -> dict:
+        """批量写入提炼候选。整批要么全部生效，要么全部回滚。
+
+        旧实现循环内多次写、末尾一次 commit，中途异常没有 rollback，
+        半成品会被下一次 commit 顺带提交。
+        """
         inserted: list[int] = []
         updated: list[int] = []
-        for cand in candidates or []:
-            cand = normalize_candidate(cand)
-            cand.setdefault("agent_id", agent_id)
-            cand.setdefault("status", "active")
-            cand.setdefault("shared", False)
-            cand.setdefault("confidence", 0.8)
-            existing = self._find_similar(cand, agent_id)
-            if existing is None:
-                inserted.append(self._insert(cand))
-                keep_id = inserted[-1]
-            else:
-                keep_id = self._merge_or_version(existing, cand)
-                updated.append(keep_id)
-            self._deprecate_other_shipping_rules(cand, keep_id)
-        self._commit()
-        return {"inserted": inserted, "updated": updated}
+        forked: list[int] = []
+        with self._lock:
+            try:
+                for cand in candidates or []:
+                    cand = normalize_candidate(cand)
+                    cand.setdefault("agent_id", agent_id)
+                    cand.setdefault("status", "active")
+                    cand.setdefault("shared", False)
+                    cand.setdefault("confidence", 0.8)
+                    existing = self._find_similar(cand, agent_id)
+                    if existing is None:
+                        keep_id = self._insert(cand)
+                        inserted.append(keep_id)
+                    elif self._must_fork(existing, agent_id):
+                        # 命中的是别人的团队口径：另存个人版本，不覆盖团队记忆
+                        keep_id = self._fork_personal(existing, cand, agent_id)
+                        forked.append(keep_id)
+                    else:
+                        keep_id = self._merge_or_version(existing, cand)
+                        updated.append(keep_id)
+                    self._deprecate_other_shipping_rules(cand, keep_id, agent_id)
+                self.conn.commit()
+            except Exception:
+                self.conn.rollback()
+                log.exception("写入记忆候选失败，已回滚整批（agent=%s）", agent_id)
+                raise
+        return {"inserted": inserted, "updated": updated, "forked": forked}
 
-    def _deprecate_other_shipping_rules(self, cand: dict, keep_id: int) -> None:
-        """口径唯一：新增/更新发货时效规则时，废弃同场景下其它时效规则，避免模型两头参考。"""
+    def _must_fork(self, existing: dict, agent_id: str) -> bool:
+        """团队共享记忆不允许被他人的一次编辑原地改写。
+
+        _find_similar 的查询包含 shared=1，因此任一客服的编辑都可能命中团队口径。
+        直接 UPDATE 会让全员口径被单人静默改掉，这里改为派生个人版本。
+        """
+        return bool(existing.get("shared")) and existing.get("agent_id") != agent_id
+
+    def _fork_personal(self, existing: dict, cand: dict, agent_id: str) -> int:
+        """由团队记忆派生一条个人记忆（不共享、记录来源）。"""
+        fork = dict(cand)
+        fork["agent_id"] = agent_id
+        fork["shared"] = False
+        fork["supersedes"] = int(existing["id"])
+        fork["version"] = 1
+        new_id = self._insert(fork)
+        log.info(
+            "团队记忆 #%s 未被覆盖：为 %s 派生个人版本 #%s", existing["id"], agent_id, new_id
+        )
+        return new_id
+
+    # 互斥口径主题：同一主题下只允许一条 active 规则，避免模型两头参考。
+    # 旧实现只硬编码了发货时效一类，所谓「口径唯一」并未覆盖其它口径。
+    _EXCLUSIVE_TOPICS: tuple[tuple[str, tuple[str, ...]], ...] = (
+        ("发货时效", ("发货时效", "小时内发出", "小时内发货")),
+        ("退货时限", ("退货时限", "天内退货", "无理由退货")),
+        ("换货时限", ("换货时限", "天内换货")),
+        ("质保时长", ("质保", "保修")),
+    )
+
+    @classmethod
+    def _topic_of(cls, content: str) -> str | None:
+        text = normalize(content)
+        for topic, markers in cls._EXCLUSIVE_TOPICS:
+            if any(mk in text for mk in markers):
+                return topic
+        return None
+
+    def _deprecate_other_shipping_rules(self, cand: dict, keep_id: int, agent_id: str = "") -> None:
+        """口径唯一：同一互斥主题下只保留最新一条规则。
+
+        只在同归属范围内废弃：个人编辑不得把团队口径判死，
+        否则一名客服的一次改动会让全员失去团队规则。
+        """
         if cand.get("type") != "rule" or cand.get("scope") != "cs_policy":
             return
-        content = str(cand.get("content", ""))
-        if "发货时效" not in content and "小时内" not in content:
+        topic = self._topic_of(str(cand.get("content", "")))
+        if topic is None:
             return
-        rows = self._execute(
-            "SELECT id, content FROM memories WHERE status='active' AND scope=? AND type='rule' AND id!=?",
-            (cand["scope"], keep_id),
-        ).fetchall()
-        kill = [r["id"] for r in rows if ("发货时效" in r["content"]) or ("小时内" in r["content"])]
+        keep_row = self._execute("SELECT shared, agent_id FROM memories WHERE id=?", (keep_id,)).fetchone()
+        keep_is_shared = bool(keep_row["shared"]) if keep_row else bool(cand.get("shared"))
+        if keep_is_shared:
+            # 团队口径更新：废弃同主题的其它团队口径
+            rows = self._execute(
+                "SELECT id, content FROM memories WHERE status='active' AND scope=? AND type='rule' AND shared=1 AND id!=?",
+                (cand["scope"], keep_id),
+            ).fetchall()
+        else:
+            # 个人口径更新：只废弃自己的同主题记忆
+            rows = self._execute(
+                "SELECT id, content FROM memories WHERE status='active' AND scope=? AND type='rule' "
+                "AND shared=0 AND agent_id=? AND id!=?",
+                (cand["scope"], agent_id or cand.get("agent_id", ""), keep_id),
+            ).fetchall()
+        kill = [r["id"] for r in rows if self._topic_of(r["content"]) == topic]
         if kill:
             placeholders = ",".join("?" * len(kill))
             self._execute(f"UPDATE memories SET status='deprecated' WHERE id IN ({placeholders})", kill)
+            log.debug("口径唯一（%s）：废弃 %s，保留 #%s", topic, kill, keep_id)
 
     def _find_similar(self, cand: dict, agent_id: str) -> dict | None:
+        """找同 scope 下语义重复的现有记忆。
+
+        阈值随向量空间变化（本地 bigram 与真实 embedding 的相似度分布差异很大），
+        写死常数会导致离线时该合并的不合并、在线时不该合并的被合并。
+        """
         rows = self._active_rows(agent_id, scope=cand.get("scope"))
         if not rows:
             return None
@@ -122,7 +215,11 @@ class MemoryStore:
             sim = self._embed_sim(row, vec)
             if sim > best_score:
                 best, best_score = row, sim
-        return best if best_score >= 0.85 else None
+        threshold = self.embedder.merge_threshold
+        if best_score >= threshold:
+            log.debug("记忆合并命中 #%s（sim=%.3f ≥ %.2f）", best["id"], best_score, threshold)
+            return best
+        return None
 
     def _insert(self, cand: dict) -> int:
         vec = self.embedder.embed_one(cand.get("content", ""))
@@ -154,13 +251,27 @@ class MemoryStore:
         return int(cur.lastrowid)
 
     def _merge_or_version(self, existing: dict, cand: dict) -> int:
-        """同 scope 相似条目：最新反馈胜出，原地更新并升版本（历史回滚留作后续迭代）。"""
+        """同 scope 相似条目：最新反馈胜出，原地更新并升版本（历史回滚留作后续迭代）。
+
+        content 变了必须同步重算 embedding，否则检索仍用旧内容的向量，
+        越更新越检索不准。
+        """
         new_conf = max(float(existing.get("confidence", 0.8)), float(cand.get("confidence", 0.8)))
+        vec = self.embedder.embed_one(cand.get("content", ""))
         self._execute(
             """UPDATE memories
-               SET content=?, example=?, confidence=?, version=version+1, source_ticket=?
+               SET content=?, example=?, confidence=?, version=version+1, source_ticket=?,
+                   embedding=?, embedding_dim=?
                WHERE id=?""",
-            (cand["content"], cand.get("example") or existing.get("example"), new_conf, cand.get("source_ticket", ""), existing["id"]),
+            (
+                cand["content"],
+                cand.get("example") or existing.get("example"),
+                new_conf,
+                cand.get("source_ticket", ""),
+                vec.tobytes(),
+                int(vec.size),
+                existing["id"],
+            ),
         )
         return int(existing["id"])
 
@@ -252,6 +363,20 @@ class MemoryStore:
         ).fetchall()
         return [dict(r) for r in rows]
 
+    def mark_used(self, ids: list[int]) -> None:
+        """「被检索注入」即记一次使用：只刷新 last_used_at，不动 hit_count。
+
+        hit_count 表示「被采纳/被认可」的正例次数，参与检索打分；
+        last_used_at 表示「最近被用到」，供遗忘策略判断陈旧记忆。两者语义分开。
+        """
+        ids = [int(i) for i in ids or [] if i]
+        if not ids:
+            return
+        now = datetime.now().isoformat(timespec="seconds")
+        placeholders = ",".join("?" * len(ids))
+        self._execute(f"UPDATE memories SET last_used_at=? WHERE id IN ({placeholders})", [now, *ids])
+        self._commit()
+
     def mark_hit(self, ids: list[int]) -> None:
         now = datetime.now().isoformat(timespec="seconds")
         for mid in ids or []:
@@ -273,7 +398,15 @@ class MemoryStore:
         self._commit()
 
     # ------------------------------------------------------------- 检索
-    def retrieve(self, query: str, agent_id: str, top_k: int | None = None, intent: str = "") -> list[dict]:
+    MIN_CONFIDENCE = 0.55
+
+    def retrieve(self, query: str, agent_id: str, top_k: int | None = None, intent: str = "",
+                 product_id: str = "", mark_used: bool = True) -> list[dict]:
+        """混合检索：向量 + 意图相关性 + 关键词 + 置信度 + 使用热度。
+
+        置信度既参与打分也做下限过滤，顾客差评降权后该记忆会真正退出注入；
+        禁忌词不受 top_k 与置信度限制（安全项必须全量注入）。
+        """
         top_k = top_k or self.settings.top_k
         rows = self._active_rows(agent_id)
         if not rows:
@@ -282,10 +415,11 @@ class MemoryStore:
         scored: list[dict] = []
         for row in rows:
             sim = self._embed_sim(row, qvec)
-            scope_score = self._scope_match(row["scope"], intent)
+            scope_score = self._scope_match(row["scope"], intent, row.get("content", ""), product_id)
             kw = self._keyword_overlap(query, row["content"])
+            conf = float(row.get("confidence") or 0.0)
             usage = min(1.0, (row.get("hit_count") or 0) / 5.0) * 0.5 + 0.5
-            score = 0.5 * sim + 0.3 * scope_score + 0.1 * kw + 0.1 * usage
+            score = 0.40 * sim + 0.20 * scope_score + 0.10 * kw + 0.20 * conf + 0.10 * usage
             item = dict(row)
             item.pop("embedding", None)
             item.pop("embedding_dim", None)
@@ -293,8 +427,15 @@ class MemoryStore:
             scored.append(item)
         scored.sort(key=lambda r: r["_score"], reverse=True)
         taboo = [r for r in scored if r["type"] == "taboo"]
-        others = [r for r in scored if r["type"] != "taboo"][:top_k]
-        return others + taboo
+        others = [
+            r for r in scored
+            if r["type"] != "taboo" and float(r.get("confidence") or 0.0) >= self.MIN_CONFIDENCE
+        ][:top_k]
+        selected = others + taboo
+        if mark_used and selected:
+            # 「被检索」即算一次使用：为遗忘策略（30 天未使用降权）提供数据基础
+            self.mark_used([m["id"] for m in selected])
+        return selected
 
     def _active_rows(self, agent_id: str, scope: str | None = None) -> list[dict]:
         sql = "SELECT * FROM memories WHERE status='active' AND (agent_id=? OR shared=1)"
@@ -314,12 +455,24 @@ class MemoryStore:
     def _embed_sim(self, row: dict, vec: np.ndarray) -> float:
         return cosine(row.get("embedding"), vec)
 
-    def _scope_match(self, scope: str, intent: str) -> float:
-        if scope in ("cs_style", "cs_policy"):
-            return 1.0
+    def _scope_match(self, scope: str, intent: str, content: str = "", product_id: str = "") -> float:
+        """相关性打分：风格记忆恒相关，口径记忆看内容命中的意图，产品记忆看商品 id。
+
+        旧实现对三类 scope 都返回常数（product 分支拿意图标签去比对商品 id，永远不等），
+        该项因此没有区分度。现在改为按 content 推断适用意图。
+        """
+        if scope == "cs_style":
+            return 1.0  # 称呼/语气等风格偏好对所有意图都适用
+        if scope == "cs_policy":
+            intents = _content_intents(content)
+            if not intents:
+                return 0.8  # 未识别出专属场景：视为通用口径
+            if intent and intent in intents:
+                return 1.0
+            return 0.2  # 明确属于其它场景：显著降权
         if scope.startswith("product:"):
             pid = scope.split(":", 1)[1]
-            return 1.0 if pid in (intent or "") else 0.3
+            return 1.0 if product_id and pid == product_id else 0.3
         return 0.0
 
     @staticmethod
@@ -339,10 +492,36 @@ class MemoryStore:
         return line
 
     def build_memory_block(self, memories: list[dict]) -> str:
-        style = [m for m in memories if m["scope"] == "cs_style"]
-        policy = [m for m in memories if m["scope"] == "cs_policy" and m["type"] != "taboo"]
+        """拼接注入区块，并按 MEMORY_TOKEN_BUDGET 截断。
+
+        禁忌词是安全项，永不截断；其余按 _score 从低到高丢弃，
+        避免记忆增长后 prompt 无上限膨胀（该配置此前读了但没用）。
+        """
         taboo = [m for m in memories if m["type"] == "taboo"]
-        product = [m for m in memories if m["scope"].startswith("product:")]
+        others = [m for m in memories if m["type"] != "taboo"]
+        budget = int(getattr(self.settings, "memory_token_budget", 0) or 0)
+        if budget > 0:
+            taboo_cost = sum(self._line_cost(m) for m in taboo)
+            room = max(0, budget - taboo_cost)
+            kept: list[dict] = []
+            used = 0
+            # 高分优先保留；同分下先保留 rule/workflow 这类硬口径
+            for m in sorted(others, key=lambda r: (-float(r.get("_score") or 0), r.get("type") != "rule")):
+                cost = self._line_cost(m)
+                if used + cost > room:
+                    continue
+                kept.append(m)
+                used += cost
+            if len(kept) < len(others):
+                dropped = len(others) - len(kept)
+                log.info("记忆注入超预算（%s token），按分数丢弃 %s 条", budget, dropped)
+            # 保持原检索顺序，便于展示与调试
+            keep_ids = {id(m) for m in kept}
+            others = [m for m in others if id(m) in keep_ids]
+
+        style = [m for m in others if m["scope"] == "cs_style"]
+        policy = [m for m in others if m["scope"] == "cs_policy"]
+        product = [m for m in others if m["scope"].startswith("product:")]
         lines: list[str] = []
         if style:
             lines.append("【客服个人风格】")
@@ -357,6 +536,11 @@ class MemoryStore:
             lines.append("【禁忌词】（草稿中禁止出现）")
             lines += [self._fmt_memory_line(m) for m in taboo]
         return "\n".join(lines)
+
+    @classmethod
+    def _line_cost(cls, m: dict) -> int:
+        """粗估一行记忆的 token 数（中文按 ~1.5 字/token）。"""
+        return max(1, int(len(cls._fmt_memory_line(m)) / 1.5))
 
     # ------------------------------------------------------------- 反馈提炼
     def extract_feedback(self, customer_msg: str, draft: str, final_reply: str, agent_id: str) -> dict:

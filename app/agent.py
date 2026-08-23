@@ -30,6 +30,12 @@ class TicketResult:
     verify: dict
     token_estimate: int = 0
     latency_ms: int = 0
+    token_source: str = "estimate"  # "api" = 网关真实 usage，"estimate" = 字符数估算
+    llm_calls: int = 0              # 本次工单实际发出的模型请求数（拟稿+校验+重写）
+
+    @property
+    def applied_ids(self) -> list[int]:
+        return list(self.verify.get("applied_ids") or [])
 
 
 class CustomerServiceAgent:
@@ -42,9 +48,11 @@ class CustomerServiceAgent:
 
     def run_ticket(self, customer_msg: str, agent_id: str = "agent_01", order_id: str | None = None) -> TicketResult:
         start = time.time()
+        self.llm.reset_usage()
         intent = classify_intent(customer_msg)
         ctx = self.tools.fetch_context(customer_msg, order_id, intent)
-        memories = self.memory.retrieve(customer_msg, agent_id, intent=intent)
+        product_id = ((ctx.get("product") or {}).get("product_id")) or ""
+        memories = self.memory.retrieve(customer_msg, agent_id, intent=intent, product_id=product_id)
         prompt = self._build_prompt(customer_msg, ctx, memories, agent_id)
         draft = self._safe_chat(prompt)
         regenerated = False
@@ -58,8 +66,14 @@ class CustomerServiceAgent:
             draft = self._safe_chat(prompt, "上版草稿未体现以下偏好/口径：" + "；".join(missed[:3]) + "。请重写并自然融入。")
             report = check_applied(memories, draft, use_llm=True, llm=self.llm, intent=intent)
         latency_ms = int((time.time() - start) * 1000)
-        token_estimate = (len(prompt) + len(draft)) // 2
-        return TicketResult(draft, intent, ctx, memories, report, token_estimate, latency_ms)
+        usage = self.llm.usage_snapshot()
+        # 优先用 API 返回的真实 usage；离线或网关不返回时退回字符数估算
+        token_estimate = usage["total_tokens"] or (len(prompt) + len(draft)) // 2
+        return TicketResult(
+            draft, intent, ctx, memories, report, token_estimate, latency_ms,
+            token_source="api" if usage["total_tokens"] else "estimate",
+            llm_calls=usage["calls"],
+        )
 
     def on_feedback(self, customer_msg: str, draft: str, final_reply: str, agent_id: str = "agent_01", source_ticket: str = "") -> dict:
         """客服编辑草稿后调用：提炼候选 → 存储 → 处理 supersedes，返回写入结果。"""
@@ -88,12 +102,12 @@ class CustomerServiceAgent:
             return f"（草稿生成失败：{exc}，请重试）"
 
     def adopt(self, result: TicketResult, agent_id: str = "agent_01") -> None:
-        """一键采纳：正例信号，强化被应用的记忆。"""
-        ids = []
-        for m in result.memories:
-            if m.get("content") in result.verify.get("applied", []):
-                ids.append(m["id"])
-        self.memory.reinforce(ids)
+        """一键采纳：正例信号，强化被应用的记忆。
+
+        直接用校验层回传的 applied_ids。旧实现拿 content 去 applied 字符串列表里比对，
+        在线模型不会逐字复述 content，导致 ids 恒空、强化从不生效。
+        """
+        self.memory.reinforce(result.applied_ids)
 
     def _build_prompt(self, customer_msg: str, ctx: dict, memories: list, agent_id: str) -> str:
         parts = [SYSTEM_BASE]

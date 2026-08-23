@@ -14,8 +14,11 @@
 - 评测脚本：5 轮固定评测 + 开/关记忆对照实验 + 指标报告；
 - 客服工作台：Streamlit Web 界面（拟稿 / 记忆卡片 / 采纳 / 编辑 / 记忆库 / 仪表盘）；
 - 在线模式：真实模型拟稿、提炼、校验（已用 DeepSeek 模型验证）。
-- 顾客评分：1-5 星决定记忆强化程度，反馈全程留痕；
-- 学习报告：一键生成记忆学习情况 + 顾客反馈报告（可下载）。
+- 顾客评分：1-5 星决定记忆强化程度，评分会真正改变后续检索（低置信度记忆退出注入）；
+- 学习报告：一键生成记忆学习情况 + 顾客反馈报告（可下载，标注运行口径）；
+- 多客服隔离：团队共享口径不会被单个客服的编辑静默改写，改动派生为个人版本；
+- 注入预算：记忆区块按 token 预算截断，禁忌词永不截断；
+- 回归测试：73 项 pytest 用例覆盖闭环、共享语义、预算、指标口径与 HTML 转义。
 
 ## 快速开始
 
@@ -48,21 +51,37 @@ python -m streamlit run app/ui.py
 
 ```text
 app/
-  config.py       # .env 配置加载（不打印密钥）
-  llm.py          # LLM 客户端（OpenAI 兼容接口 + 离线规则 stub）
-  embeddings.py   # 向量化（API 优先，本地 bigram 兜底）
+  config.py       # .env 配置加载（不打印密钥；数值项解析容错）
+  db.py           # SQLite 建表与连接（memories / feedback_log）
+  httpclient.py   # 极简 OpenAI 兼容 HTTP 客户端（标准库 urllib）
+  llm.py          # LLM 客户端（OpenAI 兼容接口 + 离线规则 stub + usage 统计）
+  embeddings.py   # 向量化（API 优先，本地 bigram 兜底；合并阈值随向量空间切换）
+  textutil.py     # 引号提取 / 归一化 / 余弦相似度 / 探针词 / 禁忌短语兜底
   tools.py        # 工具注册表：订单/物流/产品/政策/顾客历史 + 意图识别
-  memory.py       # 记忆模块：存储/检索/注入/反馈提炼
-  verify.py       # 校验：禁忌词拦截 + 记忆应用判定
-  agent.py        # Agent 主循环 run_ticket / on_feedback / adopt
+  memory.py       # 记忆模块：存储/检索/注入/反馈提炼/预算截断
+  verify.py       # 校验：禁忌词拦截 + 记忆应用判定（按记忆 id 回传）
+  agent.py        # Agent 主循环 run_ticket / on_feedback / on_rating / adopt
+  report.py       # 学习报告生成（Markdown，标注运行口径）
   ui.py           # 客服工作台 Web 界面（Streamlit）
 scripts/
   seed_data.py    # 生成模拟数据（data/*.json）
   demo.py         # 三幕演示（冷启动 → 复用 → 口径进化）
   evaluate.py     # 5 轮评测 + 对照实验 + 指标报告
+  teach_cases.py  # 6 组教学场景测试集 → 测试报告.md
   test_online.py  # 在线连通性测试（列模型/对话/向量）
+tests/            # pytest 回归用例（覆盖闭环/共享/预算/指标/转义）
 data/             # 模拟数据与记忆库（生成物，不入库）
 ```
+
+## 回归测试
+
+```bash
+pip install -r requirements-dev.txt
+python -m pytest tests/ -q
+```
+
+覆盖 demo 与 teach_cases 走不到的路径：在线 LLM 校验分支、按 id 回填强化、
+团队口径不被个人编辑覆盖、注入预算截断、指标空值语义、HTML 转义。
 
 ## 配置项（.env）
 
@@ -72,9 +91,20 @@ data/             # 模拟数据与记忆库（生成物，不入库）
 | `MAIN_MODEL` / `EXTRACT_MODEL` | 主流程模型 / 记忆提炼模型（当前已验证：deepseek/deepseek-v4-flash-20260731） |
 | `EMBEDDING_MODEL` | 向量模型 |
 | `MEMORY_TOP_K` | 每轮注入的记忆条数上限（不含禁忌词） |
+| `MEMORY_TOKEN_BUDGET` | 记忆区块 token 预算，超出按分数丢弃低分记忆（禁忌词永不截断）；设 `0` 不限制 |
 | `OFFLINE` | 设为 `true` 完全离线运行 |
+| `LOG_LEVEL` | 日志级别，默认 `WARNING`；排查在线降级时设 `INFO` / `DEBUG` |
 
 > 注：当前网关不支持模型列表与向量接口，embedding 会自动回退到本地向量；在线推理模型偶尔会因“思考”占满 token 返回空内容，客户端已做自动重试与容错。
+
+## 评测口径（重要）
+
+离线模式的草稿与校验都由 `app/llm.py` 的内置规则生成，指标只反映**记忆存取链路是否连通**，
+不代表模型能力。评测报告、仪表盘、学习报告均会标注「离线规则基线」。
+要衡量真实模型表现，请用 `python scripts/evaluate.py --online`。
+
+指标中的 `—` / `不适用`表示该项本次无数据（例如本轮没沉淀记忆、没跑对照组），
+不是 0 也不是满分。
 
 ## 设计文档
 
@@ -88,5 +118,9 @@ data/             # 模拟数据与记忆库（生成物，不入库）
 - [x] 评测脚本与对照实验（5 轮固定评测 + 指标报告）
 - [x] 客服工作台 Web 界面（Streamlit：拟稿/记忆卡片/采纳/编辑/记忆库）
 - [x] 记忆仪表盘（评测指标 + 逐轮成本趋势 + 实时记忆库）
-- [ ] 冲突版本历史与回滚（旧版本存档，当前为最新反馈胜出 + 时效口径唯一）
-- [ ] 遗忘策略定时任务（30 天未使用降权/淘汰）
+- [x] 反馈闭环打通：校验按 id 回传、置信度参与检索、评分真正影响行为
+- [x] 多客服共享语义：团队口径不被个人编辑覆盖（派生个人版本）
+- [x] 指标口径诚实化：空数据显示「—」而非满分，离线结果标注为规则基线
+- [x] 回归测试与安全加固（pytest 73 项 / HTML 转义 / 批量写入事务）
+- [ ] 冲突版本历史与回滚（旧版本存档，当前为最新反馈胜出 + 同主题口径唯一）
+- [ ] 遗忘策略定时任务（30 天未使用降权/淘汰，`last_used_at` 数据已就绪）

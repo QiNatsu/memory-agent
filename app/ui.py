@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import html
 import json
 import sys
 from pathlib import Path
@@ -109,8 +110,17 @@ TYPE_META = {
 }
 
 
+def esc(text) -> str:
+    """转义后再插入 HTML。
+
+    顾客消息、模型草稿、记忆内容都是不可信文本，直接拼进
+    unsafe_allow_html 的模板会被当作标签执行（如 <img src=x onerror=...>）。
+    """
+    return html.escape(str(text if text is not None else ""), quote=True)
+
+
 def badge(text: str, color: str) -> str:
-    return f'<span class="badge" style="background:{color}">{text}</span>'
+    return f'<span class="badge" style="background:{color}">{esc(text)}</span>'
 
 
 def intent_badge(intent: str) -> str:
@@ -231,8 +241,8 @@ def render_workbench(agent, agent_id: str) -> None:
     msg_text = st.session_state.get("ticket_msg", "")
     chat_html = (
         '<div class="chat">'
-        f'<div class="msg-row customer"><div class="bubble c">{msg_text}</div><div class="avatar c">👤</div></div>'
-        f'<div class="msg-row"><div class="avatar a">🎧</div><div class="bubble a">{ticket.draft}</div></div>'
+        f'<div class="msg-row customer"><div class="bubble c">{esc(msg_text)}</div><div class="avatar c">👤</div></div>'
+        f'<div class="msg-row"><div class="avatar a">🎧</div><div class="bubble a">{esc(ticket.draft)}</div></div>'
         "</div>"
     )
     st.markdown(card("对话", chat_html), unsafe_allow_html=True)
@@ -264,9 +274,9 @@ def render_workbench(agent, agent_id: str) -> None:
             rows.append(
                 f'<div class="memory-row">'
                 f'<span class="mdot" style="background:{tcolor}"></span>'
-                f'<div class="memory-main"><div class="memory-content">{badge(tlabel, tcolor)}&nbsp;{m["content"]}</div>'
+                f'<div class="memory-main"><div class="memory-content">{badge(tlabel, tcolor)}&nbsp;{esc(m["content"])}</div>'
                 f'<div class="confbar"><i style="width:{min(100, int(conf * 100))}%"></i></div>'
-                f'<div class="memory-meta"><span>置信度 {conf:.2f}</span><span>score {score:.2f}</span><span>{owner}</span></div>'
+                f'<div class="memory-meta"><span>置信度 {conf:.2f}</span><span>score {score:.2f}</span><span>{esc(owner)}</span></div>'
                 f"</div></div>"
             )
         memory_html = "".join(rows)
@@ -280,19 +290,26 @@ def render_workbench(agent, agent_id: str) -> None:
     chips += f'<span class="chip chip-skip">⏭ 不适用 {len(v["skipped"])} 条</span>'
     chips += f'<span class="chip chip-miss">❌ 遗漏 {len(v["missed"])} 条</span>'
     taboo_text = "、".join(v["taboo_hit"]) if v["taboo_hit"] else "无"
-    chips += f'<span class="chip chip-taboo">🚫 禁忌词：{taboo_text}</span>'
+    chips += f'<span class="chip chip-taboo">🚫 禁忌词：{esc(taboo_text)}</span>'
     miss_details = ""
     if v["missed"]:
-        miss_details = "<ul style='margin:8px 0 0;padding-left:18px;color:#b91c1c;font-size:.85rem'>" + "".join(f"<li>{m['content']}（{m['reason']}）</li>" for m in v["missed"]) + "</ul>"
+        miss_details = (
+            "<ul style='margin:8px 0 0;padding-left:18px;color:#b91c1c;font-size:.85rem'>"
+            + "".join(
+                f"<li>{esc(m.get('content'))}（{esc(m.get('reason', '未体现'))}）</li>"
+                for m in v["missed"]
+            )
+            + "</ul>"
+        )
     st.markdown(card("校验报告", chips + miss_details), unsafe_allow_html=True)
 
     st.divider()
     c1, c2 = st.columns(2)
     with c1:
         if st.button("✅ 一键采纳（记忆强化）", type="primary", width='stretch'):
-            applied_ids = [m["id"] for m in ticket.memories if m.get("content") in ticket.verify.get("applied", [])]
+            # 强化统一由评分环节触发（apply_rating），此处只登记待评分内容，避免双倍加权
             st.session_state["pending_feedback"] = {
-                "applied_ids": applied_ids,
+                "applied_ids": ticket.applied_ids,
                 "learned_ids": [],
                 "final_reply": ticket.draft,
                 "intent": ticket.intent,
@@ -326,7 +343,7 @@ def render_workbench(agent, agent_id: str) -> None:
                 else:
                     st.warning("未提炼到新记忆：请确认你真的修改了草稿；在线模式请检查网络与模型是否可用。")
                 st.session_state["pending_feedback"] = {
-                    "applied_ids": [m["id"] for m in ticket.memories if m.get("content") in ticket.verify.get("applied", [])],
+                    "applied_ids": ticket.applied_ids,
                     "learned_ids": new,
                     "final_reply": edited,
                     "intent": ticket.intent,
@@ -381,9 +398,9 @@ def render_memory_library(agent, agent_id: str) -> None:
         cards.append(
             f'<div class="memory-row">'
             f'<span class="mdot" style="background:{tcolor}"></span>'
-            f'<div class="memory-main"><div class="memory-content">{badge(tlabel, tcolor)}&nbsp;{r["content"]}</div>'
+            f'<div class="memory-main"><div class="memory-content">{badge(tlabel, tcolor)}&nbsp;{esc(r["content"])}</div>'
             f'<div class="confbar"><i style="width:{min(100, int(conf * 100))}%"></i></div>'
-            f'<div class="memory-meta"><span>#{r["id"]}</span><span>置信度 {conf:.2f}</span><span>版本 v{r["version"]}</span><span>命中 {r["hit_count"]}</span><span>{owner}</span></div>'
+            f'<div class="memory-meta"><span>#{r["id"]}</span><span>置信度 {conf:.2f}</span><span>版本 v{r["version"]}</span><span>命中 {r["hit_count"]}</span><span>{esc(owner)}</span></div>'
             f"</div></div>"
         )
     st.markdown('<div class="card">' + "".join(cards) + "</div>", unsafe_allow_html=True)
@@ -401,18 +418,43 @@ def render_dashboard(agent, agent_id: str) -> None:
     if report_path.exists():
         report = json.loads(report_path.read_text(encoding="utf-8"))
         m = report.get("metrics", {})
-        st.markdown("**评测指标**（离线确定性评测）")
+
+        def as_pct(key: str) -> str:
+            v = m.get(key)
+            return "—" if v is None else f"{v * 100:.0f}%"
+
+        def as_num(key: str, unit: str = "") -> str:
+            v = m.get(key)
+            return "—" if v is None else f"{v:.0f}{unit}"
+
+        if report.get("basis") == "rule_baseline":
+            st.warning(
+                "**评测口径：离线规则基线**　草稿与校验均由 `app/llm.py` 内置规则生成，"
+                "指标反映记忆存取链路是否连通，**不代表真实模型能力**。"
+                "模型能力请运行 `python scripts/evaluate.py --online`。"
+            )
+            st.markdown("**评测指标**（离线规则基线）")
+        else:
+            st.success("**评测口径：真实模型评测**（在线 API）")
+            st.markdown("**评测指标**（在线真实模型）")
         c1, c2, c3, c4 = st.columns(4)
-        c1.metric("R3-R5 人工介入率", f"{m.get('intervention_rate_r3_5', 0) * 100:.0f}%")
-        c2.metric("口径一致性", f"{m.get('policy_consistency', 0) * 100:.0f}%")
-        c3.metric("记忆准确使用率", f"{m.get('memory_accuracy', 0) * 100:.0f}%")
-        c4.metric("额外 token/工单", int(m.get("extra_token_per_ticket", 0)))
+        c1.metric("R3-R5 人工介入率", as_pct("intervention_rate_r3_5"))
+        c2.metric("口径一致性", as_pct("policy_consistency"))
+        c3.metric("记忆准确使用率", as_pct("memory_accuracy"))
+        c4.metric("额外 token/工单", as_num("extra_token_per_ticket"),
+                  help="需要开记忆/关记忆对照组才能计算；显示「—」表示本次未跑对照组。")
         c5, c6, c7, c8 = st.columns(4)
-        c5.metric("延迟增量", f"{m.get('latency_delta_ms', 0):.0f}ms")
-        c6.metric("禁忌词识别率", f"{report.get('taboo_detect_rate', 0) * 100:.0f}%")
-        c7.metric("记忆利用率", f"{m.get('memory_utilization', 0) * 100:.0f}%")
+        c5.metric("延迟增量", as_num("latency_delta_ms", "ms"))
+        c6.metric("禁忌词识别率",
+                  "—" if report.get("taboo_detect_rate") is None else f"{report['taboo_detect_rate'] * 100:.0f}%")
+        c7.metric("记忆利用率", as_pct("memory_utilization"),
+                  help=f"本轮沉淀 {m.get('learned_total', 0)} 条；无沉淀时显示「—」而非 100%。")
         base_rate = report.get("baseline_intervention_rate")
         c8.metric("对照组介入率", "—" if base_rate is None else f"{base_rate * 100:.0f}%")
+        st.caption(
+            f"token 来源：{'网关真实 usage' if m.get('token_source') == 'api' else '字符数估算'}"
+            f"　·　「—」表示该指标本次不适用，不是 0 也不是满分"
+        )
         records = report.get("records_a", [])
         if records:
             df = pd.DataFrame(
@@ -468,9 +510,9 @@ def render_dashboard(agent, agent_id: str) -> None:
             cards.append(
                 f'<div class="memory-row">'
                 f'<span class="mdot" style="background:{tcolor}"></span>'
-                f'<div class="memory-main"><div class="memory-content">{badge(tlabel, tcolor)}&nbsp;{r["content"]}</div>'
+                f'<div class="memory-main"><div class="memory-content">{badge(tlabel, tcolor)}&nbsp;{esc(r["content"])}</div>'
                 f'<div class="confbar"><i style="width:{min(100, int(conf * 100))}%"></i></div>'
-                f'<div class="memory-meta"><span>#{r["id"]}</span><span>置信度 {conf:.2f}</span><span>版本 v{r["version"]}</span><span>命中 {r["hit_count"]}</span><span>{owner}</span></div>'
+                f'<div class="memory-meta"><span>#{r["id"]}</span><span>置信度 {conf:.2f}</span><span>版本 v{r["version"]}</span><span>命中 {r["hit_count"]}</span><span>{esc(owner)}</span></div>'
                 f"</div></div>"
             )
         st.markdown('<div class="card">' + "".join(cards) + "</div>", unsafe_allow_html=True)
@@ -478,7 +520,7 @@ def render_dashboard(agent, agent_id: str) -> None:
     st.markdown("**学习报告**")
     st.caption("一键生成 Markdown 报告：记忆学习情况 + 顾客反馈汇总，可下载分享。")
     if st.button("📊 生成学习报告", type="primary"):
-        data = build_report(agent.memory, agent_id)
+        data = build_report(agent.memory, agent_id, offline=agent.settings.offline)
         md = render_markdown(data)
         st.session_state["report_md"] = md
         st.session_state["report_name"] = f"学习报告_{data['generated_at'].replace(':', '-')}.md"

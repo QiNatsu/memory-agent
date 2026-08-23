@@ -12,6 +12,13 @@ from .httpclient import HTTPError, request_json
 
 LOCAL_DIM = 256
 
+# 去重合并阈值必须跟随向量空间：两者相似度分布完全不同。
+# 本地 256 维 crc32 bigram 空间实测（见 tests/test_memory.py）：
+#   应合并的近义改写 0.67-0.82，语义无关 0.00-0.14 → 0.62 落在空档中间
+# 真实 embedding 空间语义相近的文本普遍在 0.85 以上，需要更严的阈值
+LOCAL_MERGE_THRESHOLD = 0.62
+API_MERGE_THRESHOLD = 0.86
+
 
 class Embedder:
     def __init__(self, settings: Settings):
@@ -24,6 +31,16 @@ class Embedder:
     @property
     def offline(self) -> bool:
         return self.settings.offline or not self.settings.api_key
+
+    @property
+    def using_local(self) -> bool:
+        """当前实际产出的是否为本地兜底向量。"""
+        return self.offline or self._api_failed
+
+    @property
+    def merge_threshold(self) -> float:
+        """当前向量空间下判定「同一条记忆」的余弦阈值。"""
+        return LOCAL_MERGE_THRESHOLD if self.using_local else API_MERGE_THRESHOLD
 
     def embed(self, texts: list[str]) -> np.ndarray:
         if not self.offline and not self._api_failed:

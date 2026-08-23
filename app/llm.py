@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 from typing import Any
 
 from .config import Settings
 from .httpclient import HTTPError, request_json
 from .textutil import extract_quoted_words
+
+log = logging.getLogger(__name__)
 
 
 class LLMError(RuntimeError):
@@ -48,10 +51,32 @@ class LLMClient:
         self._headers = {"Content-Type": "application/json"}
         if settings.api_key:
             self._headers["Authorization"] = f"Bearer {settings.api_key}"
+        self._usage = {"calls": 0, "prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
 
     @property
     def offline(self) -> bool:
         return self.settings.offline or not self.settings.api_key
+
+    # ------------------------------------------------------------------ usage 统计
+    def reset_usage(self) -> None:
+        """每单开始时清零：一次工单可能发多次请求（拟稿/校验/重写），需要全部累计。"""
+        self._usage = {"calls": 0, "prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+
+    def usage_snapshot(self) -> dict:
+        return dict(self._usage)
+
+    def _record_usage(self, data) -> None:
+        self._usage["calls"] += 1
+        usage = (data or {}).get("usage") if isinstance(data, dict) else None
+        if not isinstance(usage, dict):
+            return
+        for key in ("prompt_tokens", "completion_tokens", "total_tokens"):
+            try:
+                self._usage[key] += int(usage.get(key) or 0)
+            except (TypeError, ValueError):
+                continue
+        if not usage.get("total_tokens"):
+            self._usage["total_tokens"] = self._usage["prompt_tokens"] + self._usage["completion_tokens"]
 
     def chat(self, messages, model=None, json_mode=False, temperature=0.3, max_tokens=4096) -> str:
         model = model or self.settings.main_model
@@ -71,6 +96,7 @@ class LLMClient:
         except HTTPError as exc:
             if json_mode:
                 # 部分网关不支持 response_format：去掉该参数重试一次
+                log.debug("json_mode 请求失败，去掉 response_format 重试：%s", exc)
                 payload.pop("response_format", None)
                 try:
                     data = request_json("POST", url, self._headers, payload)
@@ -78,17 +104,20 @@ class LLMClient:
                     raise LLMError(f"LLM 调用失败：{exc2}") from exc2
             else:
                 raise LLMError(f"LLM 调用失败：{exc}") from exc
+        self._record_usage(data)
         try:
             content = data["choices"][0]["message"].get("content") or ""
         except (KeyError, IndexError, TypeError) as exc:
             raise LLMError("LLM 响应格式异常") from exc
         if not content.strip():
             # 推理模型可能把 token 预算耗在思考上：提高上限、降低温度重试一次
+            log.warning("模型返回空内容，提高 max_tokens 重试一次（model=%s）", model)
             retry_payload = dict(payload)
             retry_payload["max_tokens"] = max(payload.get("max_tokens", 4096), 4096)
             retry_payload["temperature"] = 0.1
             try:
                 data = request_json("POST", url, self._headers, retry_payload)
+                self._record_usage(data)
                 content = data["choices"][0]["message"].get("content") or ""
             except (HTTPError, KeyError, IndexError, TypeError) as exc:
                 raise LLMError("模型返回空内容") from exc

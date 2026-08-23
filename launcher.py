@@ -33,23 +33,40 @@ OPTIONS = [
     ("3", "运行评测（5 轮 + 对照实验）"),
     ("4", "生成/刷新模拟数据"),
     ("5", "在线连通性测试"),
+    ("6", "运行回归测试（pytest）"),
     ("0", "退出"),
 ]
 
 
-def check_env() -> None:
+def check_env() -> bool:
+    """检查运行环境；返回 False 表示存在未解决的阻塞问题。"""
+    ok = True
     if sys.version_info < (3, 10):
         print("警告：建议使用 Python 3.10+（当前 {}.{}）".format(*sys.version_info[:2]))
-    try:
-        import streamlit  # noqa: F401
-    except ImportError:
-        print("未检测到依赖，正在安装（需要联网，请稍候）……")
-        subprocess.run([PY, "-m", "pip", "install", "-r", str(ROOT / "requirements.txt")])
-        print("依赖安装完成。")
+    missing_pkgs = []
+    for mod in ("streamlit", "pandas", "numpy", "dotenv"):
+        try:
+            __import__(mod)
+        except ImportError:
+            missing_pkgs.append(mod)
+    if missing_pkgs:
+        print(f"缺少依赖 {', '.join(missing_pkgs)}，正在安装（需要联网，请稍候）……")
+        # 必须检查返回码：pip 失败时不能继续打印"安装完成"
+        proc = subprocess.run([PY, "-m", "pip", "install", "-r", str(ROOT / "requirements.txt")])
+        if proc.returncode != 0:
+            print("\n依赖安装失败（pip 退出码 %s）。请手动执行：" % proc.returncode)
+            print(f"  {PY} -m pip install -r requirements.txt")
+            ok = False
+        else:
+            print("依赖安装完成。")
     missing = [n for n in REQUIRED_DATA if not (ROOT / "data" / n).exists()]
     if missing:
         print("检测到模拟数据缺失，正在生成……")
-        subprocess.run([PY, str(ROOT / "scripts" / "seed_data.py")])
+        proc = subprocess.run([PY, str(ROOT / "scripts" / "seed_data.py")])
+        if proc.returncode != 0:
+            print("模拟数据生成失败，请手动执行：python scripts/seed_data.py")
+            ok = False
+    return ok
 
 
 def run(name: str, args: list[str]) -> None:
@@ -70,7 +87,10 @@ def start_workbench() -> None:
 
 
 def main() -> None:
-    check_env()
+    if not check_env():
+        print("\n环境未就绪，上面的问题解决后再重新启动。")
+        input("按回车退出……")
+        return
     print(BANNER)
     while True:
         try:
@@ -92,6 +112,8 @@ def main() -> None:
             run("生成模拟数据", ["scripts/seed_data.py"])
         elif choice == "5":
             run("在线连通性测试", ["scripts/test_online.py"])
+        elif choice == "6":
+            run("回归测试", ["-m", "pytest", "tests/", "-q"])
         elif choice == "0":
             print("再见！")
             break

@@ -103,6 +103,9 @@ def run_eval(agent, with_edit: bool) -> list[dict]:
             "missed": len(result.verify["missed"]),
             "taboo_hit": result.verify["taboo_hit"],
             "token": result.token_estimate,
+            "token_source": result.token_source,
+            "llm_calls": result.llm_calls,
+            "verifier": result.verify.get("verifier", "rule"),
             "latency_ms": result.latency_ms,
             "memory_ids": [m["id"] for m in result.memories],
             "learned_ids": [],
@@ -117,38 +120,50 @@ def run_eval(agent, with_edit: bool) -> list[dict]:
 
 
 def compute_metrics(records: list[dict], baseline: list[dict] | None) -> dict:
+    """计算指标。
+
+    无数据的指标返回 None（表示"不适用"）而不是 1.0：
+    "什么都没学到"和"学到且全部复用"不能在报表上都显示 100%。
+    """
     r3_5 = records[2:5]
     intervention = sum(1 for r in r3_5 if r["needed_edit"]) / len(r3_5)
     policy_rounds = [r for r, rd in zip(r3_5, ROUNDS[2:5]) if rd.get("expect_policy")]
     consistency = (
-        sum(1 for r in policy_rounds if "48小时内" in r["draft"] or "24小时内" in r["draft"]) / len(policy_rounds)
+        round(sum(1 for r in policy_rounds if "48小时内" in r["draft"] or "24小时内" in r["draft"]) / len(policy_rounds), 4)
         if policy_rounds
-        else 1.0
+        else None
     )
     applied = sum(r["applied"] for r in records)
     missed = sum(r["missed"] for r in records)
-    accuracy = applied / (applied + missed) if (applied + missed) else 1.0
+    accuracy = round(applied / (applied + missed), 4) if (applied + missed) else None
     total_tok = sum(r["token"] for r in records)
-    total_tok_base = sum(r["token"] for r in baseline) if baseline else total_tok
-    extra_per_ticket = (total_tok - total_tok_base) / len(records)
-    avg_lat = sum(r["latency_ms"] for r in records) / len(records)
-    avg_lat_base = sum(r["latency_ms"] for r in baseline) / len(baseline) if baseline else avg_lat
+    # 没有对照组就无法算"额外"开销，此时该指标不可用（旧实现拿自身当基线，恒为 0）
+    if baseline:
+        extra_per_ticket = round((total_tok - sum(r["token"] for r in baseline)) / len(records), 1)
+        avg_lat_base = sum(r["latency_ms"] for r in baseline) / len(baseline)
+        latency_delta = round(sum(r["latency_ms"] for r in records) / len(records) - avg_lat_base, 1)
+    else:
+        extra_per_ticket = None
+        latency_delta = None
     learned = [i for r in records for i in r.get("learned_ids", [])]
     used_ids: set = set()
     for r in records[2:5]:
         used_ids.update(r.get("memory_ids", []))
-    utilization = round(len(set(learned) & used_ids) / len(learned), 4) if learned else 1.0
+    utilization = round(len(set(learned) & used_ids) / len(learned), 4) if learned else None
     avg_draft_len = round(sum(len(r["draft"]) for r in records) / len(records), 1)
+    token_sources = {r.get("token_source", "estimate") for r in records}
     return {
         "intervention_rate_r3_5": round(intervention, 4),
         "second_edit_count_r3_5": sum(1 for r in r3_5 if r["needed_edit"]),
-        "policy_consistency": round(consistency, 4),
-        "memory_accuracy": round(accuracy, 4),
-        "extra_token_per_ticket": round(extra_per_ticket, 1),
-        "latency_delta_ms": round(avg_lat - avg_lat_base, 1),
+        "policy_consistency": consistency,
+        "memory_accuracy": accuracy,
+        "extra_token_per_ticket": extra_per_ticket,
+        "latency_delta_ms": latency_delta,
         "memory_utilization": utilization,
         "avg_draft_len": avg_draft_len,
         "final_memory_count": records[-1]["memory_count"],
+        "token_source": "api" if token_sources == {"api"} else ("mixed" if "api" in token_sources else "estimate"),
+        "learned_total": len(learned),
     }
 
 
@@ -197,24 +212,46 @@ def main() -> None:
     false_positive = 1 if check_taboo(clean_draft, taboo_memories) else 0
     taboo_detect_rate = round(detected / len(taboo_drafts), 4) if taboo_drafts else 1.0
 
+    def pct(value, note: str = "不适用") -> str:
+        return note if value is None else f"{value * 100:.0f}%"
+
+    def num(value, unit: str = "", note: str = "不适用") -> str:
+        return note if value is None else f"{value:.0f}{unit}"
+
     print("\n================ 评测指标 ================")
-    print(f"人工介入率（R3-R5，目标 <20%）: {metrics['intervention_rate_r3_5'] * 100:.0f}%")
+    print(f"人工介入率（R3-R5，目标 <20%）: {pct(metrics['intervention_rate_r3_5'])}")
     print(f"二次修改次数（R3-R5，目标 0）: {metrics['second_edit_count_r3_5']}")
-    print(f"口径一致性（目标 100%）: {metrics['policy_consistency'] * 100:.0f}%")
-    print(f"记忆准确使用率（目标高）: {metrics['memory_accuracy'] * 100:.0f}%")
-    print(f"额外 token / 工单（目标 <400）: {metrics['extra_token_per_ticket']:.0f}")
-    print(f"延迟增量（目标 <1s）: {metrics['latency_delta_ms']}ms")
-    print(f"记忆利用率（沉淀→被复用）: {metrics['memory_utilization'] * 100:.0f}%")
+    print(f"口径一致性（目标 100%）: {pct(metrics['policy_consistency'])}")
+    print(f"记忆准确使用率（目标高）: {pct(metrics['memory_accuracy'])}")
+    print(f"额外 token / 工单（目标 <400）: {num(metrics['extra_token_per_ticket'], note='不可用（未跑对照组）')}")
+    print(f"延迟增量（目标 <1s）: {num(metrics['latency_delta_ms'], 'ms', note='不可用（未跑对照组）')}")
+    print(
+        f"记忆利用率（沉淀→被复用）: {pct(metrics['memory_utilization'], note='不适用（本轮未沉淀记忆）')}"
+        f"（沉淀 {metrics['learned_total']} 条）"
+    )
     print(f"平均草稿长度: {metrics['avg_draft_len']} 字")
-    print(f"禁忌词识别率: {taboo_detect_rate * 100:.0f}%（误报 {false_positive} 条）")
+    print(f"禁忌词识别率: {pct(taboo_detect_rate)}（误报 {false_positive} 条）")
     print(f"最终记忆库规模: {metrics['final_memory_count']} 条")
+    print(f"token 来源: {'网关真实 usage' if metrics['token_source'] == 'api' else '字符数估算'}")
     if baseline_records:
         base_intervention = sum(1 for r in baseline_records[2:5] if r["needed_edit"]) / 3
         print(f"对照组人工介入率（R3-R5，关记忆）: {base_intervention * 100:.0f}%")
+    if not args.online:
+        print(
+            "\n⚠️ 口径说明：当前为【离线规则基线】。草稿由 app/llm.py 内置规则生成，\n"
+            "   校验也走规则路径，指标反映的是记忆存取链路是否连通，\n"
+            "   不代表真实模型能力。模型能力请用 --online 评测。"
+        )
 
     report = {
         "generated_at": datetime.now().isoformat(timespec="seconds"),
         "mode": "online" if args.online else "offline",
+        "basis": "model" if args.online else "rule_baseline",
+        "basis_note": (
+            "真实模型评测"
+            if args.online
+            else "离线规则基线：草稿与校验均由内置规则生成，反映记忆链路连通性，不代表模型能力"
+        ),
         "metrics": metrics,
         "taboo_detect_rate": taboo_detect_rate,
         "taboo_false_positive": false_positive,
