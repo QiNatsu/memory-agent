@@ -269,7 +269,10 @@ def render_workbench(agent, agent_id: str) -> None:
                     source_ticket="workbench",
                 )
                 new = fb["written"]["inserted"] + fb["written"]["updated"]
-                st.toast(f"已沉淀/更新 {len(new)} 条记忆 🎯")
+                if fb["candidates"]:
+                    st.toast(f"已沉淀/更新 {len(new)} 条记忆 🎯")
+                else:
+                    st.warning("未提炼到新记忆：请确认你真的修改了草稿；在线模式请检查网络与模型是否可用。")
                 st.session_state.pop("ticket", None)
                 st.session_state.pop("editing", None)
                 st.rerun()

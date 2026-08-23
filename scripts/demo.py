@@ -59,7 +59,10 @@ def main() -> None:
     final1 = "亲，不好意思让您久等了～您的订单将在48小时内发出，目前物流正在转运中，请您留意物流更新哦。"
     print(f"最终回复：{final1}")
     fb = agent.on_feedback(msg1, r1.draft, final1, agent_id=AGENT_ID, source_ticket="ticket_01")
-    print("系统：✓ 已提炼并写入记忆")
+    if fb["candidates"]:
+        print("系统：✓ 已提炼并写入记忆")
+    else:
+        print("系统：⚠️ 未提炼到新记忆（离线规则模式仅支持预设模式；在线模式请检查网络/模型）")
     print_memory_card(agent.memory.list_active(AGENT_ID))
 
     # ------------------------------------------------------------------ 第二幕

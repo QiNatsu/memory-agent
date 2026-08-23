@@ -129,6 +129,9 @@ class LLMClient:
             mems.append({"type": "taboo", "scope": "cs_policy", "content": "禁用'请耐心等待'等敷衍话术", "confidence": 0.85, "shared": True, "example": "修正前：请耐心等待；修正后：我们会为您跟进处理"})
         if any(k in msg for k in ("投诉", "欺诈", "诈骗", "货不对板", "假货", "骗人")):
             mems.append({"type": "workflow", "scope": "cs_policy", "content": "投诉类流程：先道歉 → 查单 → 给方案 → 补偿", "confidence": 0.9, "shared": True, "example": "投诉场景：先道歉，再查单，给方案，必要时补偿"})
+        asking = any(k in final for k in ("请问", "哪个方面", "描述一下", "具体是"))
+        if asking and "请问" not in draft:
+            mems.append({"type": "workflow", "scope": "cs_policy", "content": "商品不符/投诉场景：先道歉，再询问顾客具体问题所在（如'请问具体是哪个方面与描述不符'），最后给方案", "confidence": 0.9, "shared": True, "example": "修正前：非常抱歉，已为您核实；修正后：请问具体是哪个方面与描述不符呢？请描述一下，我们好为您核实"})
         return mems
 
     def _offline_reply(self, system: str, user: str) -> str:
@@ -155,7 +158,10 @@ class LLMClient:
         if apology:
             greet_parts.append("不好意思让您久等了～")
         if any(k in customer_msg for k in ("投诉", "欺诈", "诈骗", "货不对板", "假货", "骗人")):
-            body_parts.append("非常抱歉给您带来不便！我已经为您核实，")
+            body_parts.append("非常抱歉给您带来不便！")
+            if "询问" in policy_block:
+                body_parts.append("请问具体是哪个方面与描述不符呢？方便的话请描述一下，我们好为您核实～")
+            body_parts.append("我已经为您核实，")
             if order_status:
                 body_parts.append(f"您的订单{order_status}。")
             if workflow:
