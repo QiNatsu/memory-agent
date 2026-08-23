@@ -9,7 +9,7 @@ from pathlib import Path
 
 def classify_intent(text: str) -> str:
     t = text or ""
-    if any(k in t for k in ("投诉", "太差", "生气", "怎么回事", "差评", "欺诈", "诈骗", "货不对板", "假货", "骗人")):
+    if any(k in t for k in ("投诉", "太差", "生气", "怎么回事", "差评", "欺诈", "诈骗", "货不对板", "假货", "骗人", "不符", "不一样")):
         return "complaint"
     if any(k in t for k in ("退", "换货", "退款", "退货")):
         return "refund"

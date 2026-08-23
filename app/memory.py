@@ -257,7 +257,7 @@ class MemoryStore:
     def _fmt_memory_line(m: dict) -> str:
         line = f"- {m['content']}"
         if m.get("example"):
-            line += f"（示例：{str(m['example'])[:70]}）"
+            line += f"（示例：{str(m['example'])[:160]}）"
         return line
 
     def build_memory_block(self, memories: list[dict]) -> str:

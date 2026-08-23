@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 
 from .config import Settings
@@ -130,9 +131,67 @@ class LLMClient:
         if any(k in msg for k in ("投诉", "欺诈", "诈骗", "货不对板", "假货", "骗人")):
             mems.append({"type": "workflow", "scope": "cs_policy", "content": "投诉类流程：先道歉 → 查单 → 给方案 → 补偿", "confidence": 0.9, "shared": True, "example": "投诉场景：先道歉，再查单，给方案，必要时补偿"})
         asking = any(k in final for k in ("请问", "哪个方面", "描述一下", "具体是"))
-        if asking and "请问" not in draft:
+        if asking and "请问" not in draft and any(k in msg for k in ("投诉", "欺诈", "诈骗", "货不对板", "假货", "骗人", "不符", "不一样")):
             mems.append({"type": "workflow", "scope": "cs_policy", "content": "商品不符/投诉场景：先道歉，再询问顾客具体问题所在（如'请问具体是哪个方面与描述不符'），最后给方案", "confidence": 0.9, "shared": True, "example": "修正前：非常抱歉，已为您核实；修正后：请问具体是哪个方面与描述不符呢？请描述一下，我们好为您核实"})
+        # 通用回复模板学习：编辑中有"未被预设规则覆盖"的实质性新句子时，沉淀为该场景的模板
+        new_sents = LLMClient._new_sentences(draft, final)
+        uncovered = [s for s in new_sents if not any(t in s for t in LLMClient._COVERED_TOKENS)]
+        if uncovered:
+            label = LLMClient._intent_label(msg)
+            mems.append({"type": "workflow", "scope": "cs_policy", "content": f"顾客{label}场景：按以下模板回复", "confidence": 0.75, "shared": True, "example": "修正前：" + draft[:40] + "；修正后：" + "".join(uncovered)})
         return mems
+
+    _BOILERPLATE = ("如需其他帮助，欢迎随时联系我们", "感谢您的理解", "祝您生活愉快", "感谢您的支持", "谢谢亲的理解")
+    _COVERED_TOKENS = ("小时", "久等", "道歉", "留意物流更新", "耐心等待", "发出", "亲")
+
+    @staticmethod
+    def _style_text(text: str) -> str:
+        marker = "【客服个人风格】"
+        idx = text.rfind(marker)
+        if idx < 0:
+            return ""
+        seg = text[idx + len(marker):]
+        end = seg.find("【")
+        if end >= 0:
+            seg = seg[:end]
+        lines = [ln.split("（示例：", 1)[0] for ln in seg.split("\n") if ln.strip()]
+        return "\n".join(lines)
+
+    @staticmethod
+    def _new_sentences(draft: str, final: str) -> list[str]:
+        out = []
+        for part in re.split(r"(?<=[。！？!?~～])", final or ""):
+            p = part.strip()
+            if not p or len(p) < 6:
+                continue
+            if p in (draft or "") or any(b in p for b in LLMClient._BOILERPLATE):
+                continue
+            out.append(p)
+        return out
+
+    @staticmethod
+    def _intent_label(msg: str) -> str:
+        if any(k in msg for k in ("投诉", "欺诈", "诈骗", "货不对板", "假货", "骗人", "不符", "不一样")):
+            return "商品不符/投诉"
+        if any(k in msg for k in ("退货", "换货")):
+            return "退换货"
+        if any(k in msg for k in ("急", "尽快", "催", "加急")):
+            return "急件催发货"
+        if any(k in msg for k in ("快递", "物流", "发货", "到哪")):
+            return "物流咨询"
+        return "咨询"
+
+    @staticmethod
+    def _template_text(policy_block: str, label: str) -> str:
+        if not label or "模板" not in policy_block:
+            return ""
+        key = "顾客" + label + "场景"
+        idx = policy_block.find(key)
+        if idx < 0:
+            return ""
+        line = policy_block[idx:].split("\n", 1)[0]
+        m = re.search(r"修正后：(.+?）)\s*$", line)
+        return m.group(1).strip().rstrip("）") if m else ""
 
     def _offline_reply(self, system: str, user: str) -> str:
         customer_msg = self._find_after(system, "顾客消息：", "\n请生成回复草稿") or user
@@ -142,8 +201,9 @@ class LLMClient:
             policy_phrase = "将在24小时内发出"
         elif "48 小时" in policy_block or "48小时内" in policy_block:
             policy_phrase = "将在48小时内发出"
-        apology = ("先道歉" in system) or ("道歉安抚" in system) or ("不好意思" in system)
-        call_qin = "称呼用'亲'" in system
+        style_block = self._style_text(system)
+        apology = ("先道歉" in style_block) or ("道歉安抚" in style_block) or ("不好意思" in style_block)
+        call_qin = "称呼用'亲'" in style_block
         workflow = "补偿" in policy_block and "投诉" in customer_msg
         taboo_words = self._taboo_from_prompt(system)
         order_status = self._find_after(system, "状态：", "，")
@@ -157,7 +217,10 @@ class LLMClient:
             greet_parts.append("亲")
         if apology:
             greet_parts.append("不好意思让您久等了～")
-        if any(k in customer_msg for k in ("投诉", "欺诈", "诈骗", "货不对板", "假货", "骗人")):
+        template = self._template_text(policy_block, self._intent_label(customer_msg))
+        if template:
+            body_parts = [template]
+        elif any(k in customer_msg for k in ("投诉", "欺诈", "诈骗", "货不对板", "假货", "骗人", "不符", "不一样")):
             body_parts.append("非常抱歉给您带来不便！")
             if "询问" in policy_block:
                 body_parts.append("请问具体是哪个方面与描述不符呢？方便的话请描述一下，我们好为您核实～")
@@ -185,7 +248,8 @@ class LLMClient:
                 body_parts.append(f"目前物流{logistics_node}，请您留意物流更新。")
             if not taboo_words:
                 body_parts.append("请耐心等待。")
-        body_parts.append("如需其他帮助，欢迎随时联系我们。")
+        if not template:
+            body_parts.append("如需其他帮助，欢迎随时联系我们。")
         greeting = "，".join(greet_parts)
         sep = "" if greeting.endswith("～") else "，"
         reply = (greeting + sep if greeting and body_parts else greeting) + "".join(body_parts)
@@ -200,7 +264,9 @@ class LLMClient:
         idx = text.rfind(marker)
         if idx < 0:
             return ""
-        return text[idx + len(marker):].split("\n\n", 1)[0]
+        seg = text[idx + len(marker):]
+        end = seg.find("【")
+        return seg[:end] if end >= 0 else seg
 
     @staticmethod
     def _taboo_from_prompt(text: str) -> list[str]:
@@ -208,7 +274,10 @@ class LLMClient:
         idx = text.rfind(marker)
         if idx < 0:
             return []
-        seg = text[idx + len(marker):].split("\n\n", 1)[0]
+        seg = text[idx + len(marker):]
+        end = seg.find("【")
+        if end >= 0:
+            seg = seg[:end]
         return extract_quoted_words(seg)
 
     @staticmethod
