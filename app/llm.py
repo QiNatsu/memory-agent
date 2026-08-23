@@ -135,10 +135,11 @@ class LLMClient:
             mems.append({"type": "workflow", "scope": "cs_policy", "content": "商品不符/投诉场景：先道歉，再询问顾客具体问题所在（如'请问具体是哪个方面与描述不符'），最后给方案", "confidence": 0.9, "shared": True, "example": "修正前：非常抱歉，已为您核实；修正后：请问具体是哪个方面与描述不符呢？请描述一下，我们好为您核实"})
         # 通用回复模板学习：编辑中有"未被预设规则覆盖"的实质性新句子时，沉淀为该场景的模板
         new_sents = LLMClient._new_sentences(draft, final)
-        uncovered = [s for s in new_sents if not any(t in s for t in LLMClient._COVERED_TOKENS)]
+        uncovered = [s for s in new_sents if not any(t in LLMClient._strip_greeting(s) for t in LLMClient._COVERED_TOKENS)]
         if uncovered:
             label = LLMClient._intent_label(msg)
-            mems.append({"type": "workflow", "scope": "cs_policy", "content": f"顾客{label}场景：按以下模板回复", "confidence": 0.75, "shared": True, "example": "修正前：" + draft[:40] + "；修正后：" + "".join(uncovered)})
+            body = "".join(LLMClient._strip_greeting(s) for s in uncovered)
+            mems.append({"type": "workflow", "scope": "cs_policy", "content": f"顾客{label}场景：按以下模板回复", "confidence": 0.75, "shared": True, "example": "修正前：" + draft[:40] + "；修正后：" + body})
         return mems
 
     _BOILERPLATE = ("如需其他帮助，欢迎随时联系我们", "感谢您的理解", "祝您生活愉快", "感谢您的支持", "谢谢亲的理解")
@@ -156,6 +157,16 @@ class LLMClient:
             seg = seg[:end]
         lines = [ln.split("（示例：", 1)[0] for ln in seg.split("\n") if ln.strip()]
         return "\n".join(lines)
+
+    @staticmethod
+    def _strip_greeting(s: str) -> str:
+        s = s.strip()
+        for prefix in ("亲，", "亲,"):
+            if s.startswith(prefix):
+                return s[len(prefix):].lstrip()
+        if s.startswith("亲"):
+            return s[1:].lstrip()
+        return s
 
     @staticmethod
     def _new_sentences(draft: str, final: str) -> list[str]:
