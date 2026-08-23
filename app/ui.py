@@ -18,6 +18,7 @@ import pandas as pd  # noqa: E402
 
 from app import build_agent  # noqa: E402
 from app.config import Settings  # noqa: E402
+from app.report import build_report, render_markdown  # noqa: E402
 
 st.set_page_config(page_title="记忆回响 · 客服工作台", page_icon="🎧", layout="wide")
 
@@ -246,9 +247,17 @@ def render_workbench(agent, agent_id: str) -> None:
     c1, c2 = st.columns(2)
     with c1:
         if st.button("✅ 一键采纳（记忆强化）", type="primary", width='stretch'):
-            agent.adopt(ticket, agent_id=agent_id)
+            applied_ids = [m["id"] for m in ticket.memories if m.get("content") in ticket.verify.get("applied", [])]
+            st.session_state["pending_feedback"] = {
+                "applied_ids": applied_ids,
+                "learned_ids": [],
+                "final_reply": ticket.draft,
+                "intent": ticket.intent,
+                "customer_msg": st.session_state.get("ticket_msg", ""),
+                "draft": ticket.draft,
+            }
             st.session_state.pop("ticket", None)
-            st.toast("已采纳，命中记忆已强化 🎉")
+            st.toast("已采纳，请为本次回复评分 🎉")
             st.rerun()
     with c2:
         if st.button("✏️ 编辑后采纳", width='stretch'):
@@ -273,11 +282,46 @@ def render_workbench(agent, agent_id: str) -> None:
                     st.toast(f"已沉淀/更新 {len(new)} 条记忆 🎯")
                 else:
                     st.warning("未提炼到新记忆：请确认你真的修改了草稿；在线模式请检查网络与模型是否可用。")
+                st.session_state["pending_feedback"] = {
+                    "applied_ids": [m["id"] for m in ticket.memories if m.get("content") in ticket.verify.get("applied", [])],
+                    "learned_ids": new,
+                    "final_reply": edited,
+                    "intent": ticket.intent,
+                    "customer_msg": st.session_state.get("ticket_msg", ""),
+                    "draft": ticket.draft,
+                }
                 st.session_state.pop("ticket", None)
                 st.session_state.pop("editing", None)
                 st.rerun()
             else:
                 st.warning("回复未变化或为空，未触发记忆提炼。")
+
+    pending = st.session_state.get("pending_feedback")
+    if pending:
+        st.markdown("### 顾客评分")
+        st.caption("评分决定本次记忆的强化程度：4-5 星强化、3 星轻微强化、1-2 星重点强化纠正内容并降低未被认可记忆的置信度。")
+        rating = st.select_slider(
+            "顾客对本次回复的评分",
+            options=[1, 2, 3, 4, 5],
+            value=5,
+            format_func=lambda v: {1: "😞 1 星", 2: "🙁 2 星", 3: "😐 3 星", 4: "😊 4 星", 5: "🤩 5 星"}[v],
+        )
+        if st.button("提交评分", type="primary"):
+            result = agent.on_rating(
+                rating,
+                agent_id=agent_id,
+                applied_ids=pending.get("applied_ids", []),
+                learned_ids=pending.get("learned_ids", []),
+                intent=pending.get("intent", ""),
+                customer_msg=pending.get("customer_msg", ""),
+                draft=pending.get("draft", ""),
+                final_reply=pending.get("final_reply", ""),
+            )
+            st.session_state.pop("pending_feedback", None)
+            st.session_state["rating_result"] = result["effect"]
+            st.rerun()
+    if st.session_state.get("rating_result"):
+        st.success(st.session_state.pop("rating_result"))
 
 
 def render_memory_library(agent, agent_id: str) -> None:
@@ -322,6 +366,20 @@ def render_dashboard(agent, agent_id: str) -> None:
     base_rate = report.get("baseline_intervention_rate")
     c8.metric("对照组介入率", "—" if base_rate is None else f"{base_rate * 100:.0f}%")
 
+    fb = agent.memory.feedback_stats(agent_id)
+    confs = [m["confidence"] for m in agent.memory.list_active(agent_id)]
+    avg_conf = round(sum(confs) / len(confs), 2) if confs else 0.0
+    st.markdown("**顾客反馈**")
+    f1, f2, f3 = st.columns(3)
+    f1.metric("平均评分", f"{fb['avg_rating']} / 5" if fb["total"] else "暂无")
+    f2.metric("评价次数", fb["total"])
+    f3.metric("记忆平均置信度", f"{avg_conf:.2f}")
+    if fb["distribution"]:
+        dist_df = pd.DataFrame({"评分": list(fb["distribution"].keys()), "次数": list(fb["distribution"].values())}).sort_values("评分")
+        st.bar_chart(dist_df.set_index("评分"))
+    if fb["by_intent"]:
+        st.caption("分场景平均评分：" + "、".join(f"{k} {v['avg']} 分（{v['count']} 次）" for k, v in fb["by_intent"].items()))
+
     records = report.get("records_a", [])
     if records:
         df = pd.DataFrame(
@@ -360,6 +418,23 @@ def render_dashboard(agent, agent_id: str) -> None:
             ]
         )
         st.dataframe(live, width='stretch', hide_index=True)
+
+    st.markdown("**学习报告**")
+    st.caption("一键生成 Markdown 报告：记忆学习情况 + 顾客反馈汇总，可下载分享。")
+    if st.button("📊 生成学习报告", type="primary"):
+        data = build_report(agent.memory, agent_id)
+        md = render_markdown(data)
+        st.session_state["report_md"] = md
+        st.session_state["report_name"] = f"学习报告_{data['generated_at'].replace(':', '-')}.md"
+    if st.session_state.get("report_md"):
+        st.download_button(
+            "⬇️ 下载报告",
+            st.session_state["report_md"],
+            file_name=st.session_state["report_name"],
+            mime="text/markdown",
+        )
+        with st.expander("报告预览"):
+            st.markdown(st.session_state["report_md"])
 
 
 def main() -> None:

@@ -27,6 +27,20 @@ CREATE TABLE IF NOT EXISTS memories (
 );
 CREATE INDEX IF NOT EXISTS idx_memories_scope ON memories(scope, status);
 CREATE INDEX IF NOT EXISTS idx_memories_agent ON memories(agent_id, status);
+
+CREATE TABLE IF NOT EXISTS feedback_log (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  agent_id TEXT NOT NULL,
+  rating INTEGER,
+  intent TEXT,
+  customer_msg TEXT,
+  draft TEXT,
+  final_reply TEXT,
+  applied_ids TEXT,
+  learned_ids TEXT,
+  note TEXT,
+  created_at TEXT
+);
 """
 
 

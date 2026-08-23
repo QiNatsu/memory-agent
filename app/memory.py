@@ -164,15 +164,93 @@ class MemoryStore:
         )
         return int(existing["id"])
 
-    def reinforce(self, ids: list[int]) -> None:
-        """采纳 = 正例：命中数 +1，置信度小幅上调。"""
+    def reinforce(self, ids: list[int], boost: float = 0.05) -> None:
+        """采纳 = 正例：命中数 +1，置信度按 boost 上调。"""
         now = datetime.now().isoformat(timespec="seconds")
         for mid in ids or []:
             self._execute(
-                "UPDATE memories SET hit_count=hit_count+1, confidence=MIN(confidence+0.05,1.0), last_used_at=? WHERE id=?",
-                (now, mid),
+                "UPDATE memories SET hit_count=hit_count+1, confidence=MIN(confidence+?,1.0), last_used_at=? WHERE id=?",
+                (boost, now, mid),
             )
         self._commit()
+
+    def adjust_confidence(self, ids: list[int], delta: float) -> None:
+        """按增量调整置信度（限制在 0.5-1.0）。"""
+        for mid in ids or []:
+            self._execute(
+                "UPDATE memories SET confidence=MAX(0.5,MIN(1.0,confidence+?)) WHERE id=?",
+                (delta, mid),
+            )
+        self._commit()
+
+    # ------------------------------------------------------------- 顾客评分
+    def apply_rating(self, rating: int, agent_id: str, applied_ids: list[int] | None = None,
+                     learned_ids: list[int] | None = None, intent: str = "", customer_msg: str = "",
+                     draft: str = "", final_reply: str = "", note: str = "") -> dict:
+        """顾客评分决定记忆的存留与强度：
+        - 4-5 星：满意 → 强化被应用的记忆；
+        - 3 星：一般 → 轻微强化；
+        - 1-2 星：不满意 → 本次纠正内容重点强化，被采纳回复对应的记忆降置信度。
+        """
+        rating = int(rating)
+        applied = [int(i) for i in (applied_ids or []) if i]
+        learned = [int(i) for i in (learned_ids or []) if i]
+        if rating >= 4:
+            self.reinforce(applied or learned, boost=0.05)
+            self.adjust_confidence(learned, 0.02)
+            effect = f"顾客满意（{rating} 星）：已强化本次应用/学习的记忆"
+        elif rating == 3:
+            self.reinforce(applied or learned, boost=0.02)
+            effect = f"顾客评价一般（3 星）：轻微强化相关记忆"
+        else:
+            self.adjust_confidence(learned, 0.10)
+            self.adjust_confidence(applied, -0.05)
+            effect = f"顾客不满意（{rating} 星）：重点强化本次纠正内容，降低未被认可回复对应记忆的置信度"
+        log_id = self.log_feedback(
+            agent_id=agent_id, rating=rating, intent=intent, customer_msg=customer_msg,
+            draft=draft, final_reply=final_reply, applied_ids=applied, learned_ids=learned, note=note,
+        )
+        return {"rating": rating, "effect": effect, "logged_id": log_id}
+
+    def log_feedback(self, agent_id: str, rating: int, intent: str = "", customer_msg: str = "",
+                     draft: str = "", final_reply: str = "", applied_ids: list | None = None,
+                     learned_ids: list | None = None, note: str = "") -> int:
+        now = datetime.now().isoformat(timespec="seconds")
+        cur = self._execute(
+            """INSERT INTO feedback_log
+               (agent_id, rating, intent, customer_msg, draft, final_reply, applied_ids, learned_ids, note, created_at)
+               VALUES (?,?,?,?,?,?,?,?,?,?)""",
+            (agent_id, int(rating), intent, customer_msg, draft, final_reply,
+             ",".join(str(i) for i in (applied_ids or [])), ",".join(str(i) for i in (learned_ids or [])), note, now),
+        )
+        self._commit()
+        return int(cur.lastrowid)
+
+    def feedback_stats(self, agent_id: str) -> dict:
+        rows = self._execute("SELECT rating, intent FROM feedback_log WHERE agent_id=?", (agent_id,)).fetchall()
+        total = len(rows)
+        if total == 0:
+            return {"total": 0, "avg_rating": 0.0, "distribution": {}, "by_intent": {}}
+        dist: dict = {}
+        by_intent: dict = {}
+        for r in rows:
+            dist[r["rating"]] = dist.get(r["rating"], 0) + 1
+            bi = by_intent.setdefault(r["intent"] or "general", {"count": 0, "sum": 0})
+            bi["count"] += 1
+            bi["sum"] += int(r["rating"])
+        avg = sum(int(r["rating"]) for r in rows) / total
+        return {
+            "total": total,
+            "avg_rating": round(avg, 2),
+            "distribution": dist,
+            "by_intent": {k: {"count": v["count"], "avg": round(v["sum"] / v["count"], 2)} for k, v in by_intent.items()},
+        }
+
+    def feedback_recent(self, agent_id: str, limit: int = 20) -> list[dict]:
+        rows = self._execute(
+            "SELECT * FROM feedback_log WHERE agent_id=? ORDER BY id DESC LIMIT ?", (agent_id, limit)
+        ).fetchall()
+        return [dict(r) for r in rows]
 
     def mark_hit(self, ids: list[int]) -> None:
         now = datetime.now().isoformat(timespec="seconds")

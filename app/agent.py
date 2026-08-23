@@ -71,6 +71,15 @@ class CustomerServiceAgent:
         self.memory.deprecate_ids(extracted["supersedes"])
         return {"candidates": candidates, "written": written, "supersedes": extracted["supersedes"]}
 
+    def on_rating(self, rating: int, agent_id: str = "agent_01", applied_ids: list | None = None,
+                  learned_ids: list | None = None, intent: str = "", customer_msg: str = "",
+                  draft: str = "", final_reply: str = "", note: str = "") -> dict:
+        """顾客评分入口：评分决定记忆的强化程度并记录反馈。"""
+        return self.memory.apply_rating(
+            rating, agent_id, applied_ids=applied_ids, learned_ids=learned_ids,
+            intent=intent, customer_msg=customer_msg, draft=draft, final_reply=final_reply, note=note,
+        )
+
     def _safe_chat(self, prompt: str, note: str = "") -> str:
         content = prompt + (("\n\n注意：" + note) if note else "")
         try:
