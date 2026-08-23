@@ -25,54 +25,122 @@ st.set_page_config(page_title="记忆回响 · 客服工作台", page_icon="🎧
 
 CSS = """
 <style>
-:root { --p:#4f7cff; --p2:#7b5cff; --ink:#1b2333; --sub:#8a94a6; --line:#e8ecf4; --card:rgba(255,255,255,.92); }
-html, body, [class*="css"] { font-family:"Inter","HarmonyOS Sans SC","PingFang SC","Microsoft YaHei",sans-serif; }
-.stApp { background:linear-gradient(160deg,#f7f9ff 0%,#eef3fb 55%,#f6f0ff 100%); }
-.block-container { max-width:1180px; padding-top:1rem; padding-bottom:3rem; }
-.hero { position:relative; overflow:hidden; background:linear-gradient(120deg,#4f7cff,#7b5cff 65%,#a45cff); color:#fff; border-radius:22px; padding:26px 32px; margin-bottom:20px; box-shadow:0 14px 34px rgba(96,110,255,.25); }
-.hero::before, .hero::after { content:""; position:absolute; border-radius:50%; background:rgba(255,255,255,.14); }
-.hero::before { width:190px; height:190px; right:-50px; top:-80px; }
-.hero::after { width:120px; height:120px; right:120px; bottom:-70px; }
-.hero h1 { margin:0; font-size:1.55rem; font-weight:800; letter-spacing:.4px; position:relative; }
-.hero p { margin:8px 0 0; opacity:.94; font-size:.92rem; position:relative; }
-.card { background:var(--card); border:1px solid var(--line); border-radius:18px; padding:18px 20px; margin-bottom:16px; box-shadow:0 6px 20px rgba(28,38,70,.07); backdrop-filter:blur(4px); }
-.card-title { font-size:.95rem; font-weight:800; color:#2b3550; margin-bottom:12px; display:flex; align-items:center; gap:8px; }
-.chat { display:flex; flex-direction:column; gap:14px; }
-.msg-row { display:flex; align-items:flex-end; gap:8px; }
+@import url('https://fonts.googleapis.com/css2?family=Fira+Code:wght@400;500;600;700&family=Fira+Sans:wght@300;400;500;600;700&display=swap');
+
+/* Data-Dense Dashboard tokens：专业深蓝 + 蓝色 CTA，无渐变无毛玻璃。
+   数据类文本统一走等宽（--font-mono），避免置信度/score 列宽度跳动。 */
+:root {
+  --color-primary:#0F172A; --color-on-primary:#FFFFFF;
+  --color-secondary:#334155; --color-accent:#0369A1;
+  --color-background:#F8FAFC; --color-foreground:#020617;
+  --color-card:#FFFFFF; --color-muted:#E8ECF1; --color-muted-fg:#556274;
+  --color-border:#E2E8F0; --color-destructive:#DC2626; --color-ring:#0369A1;
+  --font-sans:"Fira Sans","HarmonyOS Sans SC","PingFang SC","Microsoft YaHei",sans-serif;
+  --font-mono:"Fira Code","SFMono-Regular",Consolas,monospace;
+  /* density 8/10：8-32px 栅格 */
+  --space-1:4px; --space-2:8px; --space-3:12px; --space-4:16px; --space-6:24px; --space-8:32px;
+  --radius-sm:4px; --radius:6px; --radius-lg:10px;
+  --card-padding:12px; --table-row-height:36px; --header-height:56px;
+  --shadow-sm:0 1px 2px rgba(2,6,23,.06); --shadow:0 1px 3px rgba(2,6,23,.10);
+}
+html, body, [class*="css"] { font-family:var(--font-sans); }
+.stApp { background:var(--color-background); }
+.block-container { max-width:1320px; padding-top:var(--space-3); padding-bottom:var(--space-8); }
+
+/* 顶栏：从 26px 大 hero 压成一条 56px 状态栏，首屏留给数据 */
+.topbar { display:flex; align-items:center; justify-content:space-between; gap:var(--space-4);
+  min-height:var(--header-height); background:var(--color-primary); color:var(--color-on-primary);
+  border-radius:var(--radius-lg); padding:var(--space-3) var(--space-4); margin-bottom:var(--space-4); }
+/* 顶栏布局必须保证标题永远完整：左侧组只收缩到标题宽度以上（min-content），
+   收缩压力全部由副标题（ellipsis）吸收；仍放不下时整根顶栏换行（flex-wrap），
+   而不是让 pill 组盖住标题。旧版 topbar-l 用 min-width:0 允许收缩到 0，
+   窄窗口下标题右半被 pill 覆盖（"客服工作台"被裁成"记忆回响 · 客服工"）。 */
+.topbar { flex-wrap:wrap; }
+.topbar-l { display:flex; align-items:center; gap:var(--space-3);
+  flex:1 1 auto; min-width:min-content; }
+.topbar h1 { margin:0; padding:0 !important; font-size:1.05rem; font-weight:600;
+  letter-spacing:.2px; white-space:nowrap; flex:0 0 auto; line-height:1.35; }
+.topbar h1 a, .topbar h1 span[data-testid] { display:none !important; }
+.topbar .sub { color:#94A3B8; font-size:.8rem; white-space:nowrap; overflow:hidden;
+  text-overflow:ellipsis; flex:0 1 auto; min-width:0; }
+.topbar-r { display:flex; align-items:center; gap:var(--space-2); flex:0 0 auto; }
+@media (max-width: 760px) { .topbar .sub { display:none; } }
+.pill { display:inline-flex; align-items:center; gap:6px; padding:3px 10px; border-radius:999px;
+  font-size:.75rem; font-weight:500; font-family:var(--font-mono);
+  background:rgba(255,255,255,.10); border:1px solid rgba(255,255,255,.18); color:#E2E8F0; }
+.pill .dot { width:7px; height:7px; border-radius:50%; flex:none; }
+
+.card { background:var(--color-card); border:1px solid var(--color-border); border-radius:var(--radius-lg);
+  padding:var(--card-padding) var(--space-4); margin-bottom:var(--space-3); box-shadow:var(--shadow-sm); }
+.card-title { font-size:.8rem; font-weight:600; color:var(--color-secondary); margin-bottom:var(--space-3);
+  display:flex; align-items:center; gap:6px; text-transform:uppercase; letter-spacing:.6px; }
+.icon { width:15px; height:15px; flex:none; vertical-align:-2px; }
+
+.chat { display:flex; flex-direction:column; gap:var(--space-3); }
+.msg-row { display:flex; align-items:flex-start; gap:var(--space-2); }
 .msg-row.customer { justify-content:flex-end; }
-.avatar { width:32px; height:32px; border-radius:50%; flex:none; display:inline-flex; align-items:center; justify-content:center; font-size:15px; box-shadow:0 2px 6px rgba(28,38,70,.12); }
-.avatar.c { background:linear-gradient(135deg,#e9edff,#dbe3ff); }
-.avatar.a { background:linear-gradient(135deg,#4f7cff,#7b5cff); }
-.bubble { max-width:82%; padding:11px 16px; border-radius:18px; line-height:1.75; font-size:.95rem; white-space:pre-wrap; word-break:break-word; }
-.bubble.c { background:linear-gradient(135deg,#eef2ff,#e7ecff); border:1px solid #dde5ff; border-bottom-right-radius:6px; color:#1b2333; }
-.bubble.a { background:#fff; border:1px solid var(--line); border-bottom-left-radius:6px; color:#1e293b; box-shadow:0 3px 10px rgba(28,38,70,.06); }
-.meta-caption { color:#9aa5b8; font-size:.78rem; margin:6px 2px 0; }
-.stat { background:#fff; border:1px solid var(--line); border-radius:14px; padding:12px 14px; text-align:center; box-shadow:0 3px 10px rgba(28,38,70,.05); }
-.stat .label { color:#8a94a6; font-size:.74rem; margin-bottom:3px; }
-.stat .value { font-size:1.05rem; font-weight:800; color:#1b2333; }
-.badge { display:inline-block; padding:3px 12px; border-radius:999px; font-size:.76rem; font-weight:700; color:#fff; }
-.chip { display:inline-block; padding:3px 12px; border-radius:999px; font-size:.8rem; font-weight:600; margin:2px 4px 2px 0; }
-.chip-ok { background:#ecfdf5; color:#059669; border:1px solid #a7f3d0; }
-.chip-skip { background:#f1f5f9; color:#64748b; border:1px solid #e2e8f0; }
-.chip-miss { background:#fef2f2; color:#dc2626; border:1px solid #fecaca; }
-.chip-taboo { background:#fff1f2; color:#e11d48; border:1px solid #fecdd3; }
-.memory-row { display:flex; align-items:flex-start; gap:10px; padding:10px 4px; border-bottom:1px dashed #eef2f8; }
+.avatar { width:26px; height:26px; border-radius:var(--radius-sm); flex:none; display:inline-flex;
+  align-items:center; justify-content:center; border:1px solid var(--color-border); background:var(--color-muted); }
+.avatar.a { background:var(--color-primary); border-color:var(--color-primary); }
+.bubble { max-width:80%; padding:var(--space-2) var(--space-3); border-radius:var(--radius);
+  line-height:1.65; font-size:.875rem; white-space:pre-wrap; word-break:break-word; }
+.bubble.c { background:var(--color-muted); border:1px solid var(--color-border); color:var(--color-foreground); }
+.bubble.a { background:var(--color-card); border:1px solid var(--color-border); color:var(--color-foreground); }
+
+/* KPI：左侧 3px 语义色条代替满色块，密度更高 */
+.stat { background:var(--color-card); border:1px solid var(--color-border); border-left:3px solid var(--color-accent);
+  border-radius:var(--radius); padding:var(--space-2) var(--space-3); }
+.stat .label { color:var(--color-muted-fg); font-size:.7rem; font-weight:500; text-transform:uppercase;
+  letter-spacing:.5px; margin-bottom:2px; }
+.stat .value { font-size:1.05rem; font-weight:600; color:var(--color-foreground);
+  font-family:var(--font-mono); font-variant-numeric:tabular-nums; line-height:1.25; }
+
+.badge { display:inline-block; padding:1px 7px; border-radius:var(--radius-sm); font-size:.7rem;
+  font-weight:600; color:#fff; letter-spacing:.3px; }
+.chip { display:inline-flex; align-items:center; gap:4px; padding:2px 8px; border-radius:var(--radius-sm);
+  font-size:.75rem; font-weight:500; margin:2px 4px 2px 0; font-family:var(--font-mono); }
+.chip-ok { background:#ECFDF5; color:#046C4E; border:1px solid #A7F3D0; }
+.chip-skip { background:#F1F5F9; color:#475569; border:1px solid #E2E8F0; }
+.chip-miss { background:#FEF2F2; color:#B91C1C; border:1px solid #FECACA; }
+.chip-taboo { background:#FFF1F2; color:#BE123C; border:1px solid #FECDD3; }
+
+/* 记忆行：36px 行高、hover 高亮，向数据表靠 */
+.memory-row { display:flex; align-items:flex-start; gap:var(--space-2); padding:var(--space-2) var(--space-1);
+  border-bottom:1px solid #F1F5F9; transition:background 150ms ease; }
 .memory-row:last-child { border-bottom:none; }
-.mdot { width:9px; height:9px; border-radius:50%; margin-top:7px; flex:none; }
+.memory-row:hover { background:#F8FAFC; }
+.mdot { width:3px; align-self:stretch; min-height:20px; border-radius:2px; flex:none; }
 .memory-main { flex:1; min-width:0; }
-.memory-content { color:#263044; line-height:1.6; font-size:.9rem; }
-.memory-meta { color:#9aa5b8; font-size:.75rem; margin-top:5px; display:flex; gap:10px; flex-wrap:wrap; }
-.confbar { height:6px; border-radius:99px; background:#eef1f7; overflow:hidden; margin-top:6px; }
-.confbar i { display:block; height:100%; border-radius:99px; background:linear-gradient(90deg,#4f7cff,#7b5cff); }
-.stTabs [data-baseweb="tab-list"] { gap:8px; background:rgba(255,255,255,.85); padding:6px; border-radius:14px; box-shadow:0 3px 12px rgba(28,38,70,.06); }
-.stTabs [data-baseweb="tab"] { border-radius:10px; padding:8px 18px; font-weight:600; }
-.stTabs [aria-selected="true"] { background:linear-gradient(120deg,#4f7cff,#7b5cff); color:#fff !important; }
-.stButton > button { border-radius:12px; font-weight:600; border:1px solid var(--line); box-shadow:0 2px 6px rgba(28,38,70,.06); }
-.stButton > button[kind="primary"] { background:linear-gradient(120deg,#4f7cff,#7b5cff); border:none; color:#fff; }
-.stButton > button:hover { transform:translateY(-1px); box-shadow:0 6px 14px rgba(79,124,255,.25); }
-div[data-testid="stSidebar"] { background:rgba(255,255,255,.88); border-right:1px solid var(--line); }
-.sidebar-foot { margin-top:20px; padding-top:12px; border-top:1px solid var(--line); color:#9aa5b8; font-size:.75rem; }
-div[data-testid="stRadio"] > div { gap:.25rem; }
+.memory-content { color:var(--color-foreground); line-height:1.55; font-size:.85rem; }
+.memory-meta { color:var(--color-muted-fg); font-size:.72rem; margin-top:3px; display:flex;
+  gap:var(--space-3); flex-wrap:wrap; font-family:var(--font-mono); font-variant-numeric:tabular-nums; }
+.confbar { height:3px; border-radius:2px; background:var(--color-muted); overflow:hidden; margin-top:var(--space-1); }
+.confbar i { display:block; height:100%; border-radius:2px; background:var(--color-accent); }
+.confbar i.warn { background:#B45309; }
+.confbar i.low { background:var(--color-destructive); }
+
+.stTabs [data-baseweb="tab-list"] { gap:var(--space-1); background:var(--color-card);
+  border:1px solid var(--color-border); padding:var(--space-1); border-radius:var(--radius); }
+.stTabs [data-baseweb="tab"] { border-radius:var(--radius-sm); padding:6px 14px; font-weight:500; font-size:.85rem; }
+.stTabs [aria-selected="true"] { background:var(--color-primary); color:#fff !important; }
+.stButton > button { border-radius:var(--radius); font-weight:500; font-size:.85rem;
+  border:1px solid var(--color-border); box-shadow:none; transition:background 150ms ease,border-color 150ms ease; }
+.stButton > button[kind="primary"] { background:var(--color-accent); border-color:var(--color-accent); color:#fff; }
+.stButton > button[kind="primary"]:hover { background:#025986; border-color:#025986; }
+.stButton > button:not([kind="primary"]):hover { background:var(--color-muted); border-color:#CBD5E1; }
+/* 可见焦点环：键盘可达性，不移除 outline */
+.stButton > button:focus-visible, .stTabs [data-baseweb="tab"]:focus-visible,
+input:focus-visible, textarea:focus-visible { outline:2px solid var(--color-ring); outline-offset:2px; }
+div[data-testid="stSidebar"] { background:var(--color-card); border-right:1px solid var(--color-border); }
+div[data-testid="stSidebar"] .block-container { padding-top:var(--space-4); }
+.sidebar-foot { margin-top:var(--space-4); padding-top:var(--space-3); border-top:1px solid var(--color-border);
+  color:var(--color-muted-fg); font-size:.72rem; line-height:1.6; }
+div[data-testid="stRadio"] > div { gap:var(--space-1); }
+div[data-testid="stMetricValue"] { font-family:var(--font-mono); font-variant-numeric:tabular-nums; font-size:1.15rem; }
+div[data-testid="stDataFrame"] { font-family:var(--font-mono); font-size:.8rem; }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition-duration:.01ms !important; animation-duration:.01ms !important; }
+}
 </style>
 """
 
@@ -110,6 +178,37 @@ TYPE_META = {
 }
 
 
+# 内联 SVG 图标（Lucide 线性风格，统一 1.75 笔画 / 15px）。
+# 不用 emoji：跨平台字体渲染不一致，且无法跟随主题色。
+_ICON_PATHS = {
+    "headset": '<path d="M3 14v-3a9 9 0 0118 0v3"/><path d="M21 14v3a3 3 0 01-3 3h-1v-6h1a3 3 0 013 3z"/><path d="M3 14v3a3 3 0 003 3h1v-6H6a3 3 0 00-3 3z"/>',
+    "message": '<path d="M21 15a2 2 0 01-2 2H7l-4 4V5a2 2 0 012-2h14a2 2 0 012 2z"/>',
+    "brain": '<path d="M12 5a3 3 0 00-3 3v1a3 3 0 000 6v1a3 3 0 003 3"/><path d="M12 5a3 3 0 013 3v1a3 3 0 010 6v1a3 3 0 01-3 3"/>',
+    "shield": '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M9 12l2 2 4-4"/>',
+    "chart": '<path d="M3 3v18h18"/><path d="M7 15l4-4 3 3 5-6"/>',
+    "database": '<ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5"/><path d="M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/>',
+    "check": '<path d="M20 6L9 17l-5-5"/>',
+    "edit": '<path d="M11 4h-7a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7"/><path d="M18.5 2.5a2.1 2.1 0 013 3L12 15l-4 1 1-4z"/>',
+    "trash": '<path d="M3 6h18"/><path d="M19 6l-1 14a2 2 0 01-2 2H8a2 2 0 01-2-2L5 6"/><path d="M10 11v6M14 11v6"/>',
+    "bolt": '<path d="M13 2L3 14h8l-1 8 10-12h-8l1-8z"/>',
+    "star": '<path d="M12 2l3.1 6.3 6.9 1-5 4.9 1.2 6.8L12 17.8 5.8 21l1.2-6.8-5-4.9 6.9-1z"/>',
+    "refresh": '<path d="M3 12a9 9 0 019-9 9 9 0 016.7 3H21"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 01-9 9 9 9 0 01-6.7-3H3"/><path d="M3 21v-5h5"/>',
+    "download": '<path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/><path d="M7 10l5 5 5-5"/><path d="M12 15V3"/>',
+    "info": '<circle cx="12" cy="12" r="9"/><path d="M12 16v-4M12 8h.01"/>',
+    "user": '<path d="M20 21v-2a4 4 0 00-4-4H8a4 4 0 00-4 4v2"/><circle cx="12" cy="7" r="4"/>',
+}
+
+
+def icon(name: str, color: str = "currentColor", size: int = 15) -> str:
+    """返回内联 SVG。装饰性图标标 aria-hidden，避免屏幕阅读器读出无意义内容。"""
+    paths = _ICON_PATHS.get(name, _ICON_PATHS["info"])
+    return (
+        f'<svg class="icon" viewBox="0 0 24 24" width="{size}" height="{size}" fill="none" '
+        f'stroke="{color}" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" '
+        f'aria-hidden="true" focusable="false">{paths}</svg>'
+    )
+
+
 def esc(text) -> str:
     """转义后再插入 HTML。
 
@@ -145,12 +244,27 @@ def get_agent(offline: bool):
     return build_agent(settings)
 
 
-def render_hero() -> None:
+def render_topbar(agent_id: str = "", offline: bool = True, mem_total: int = 0) -> None:
+    """56px 状态栏取代原 hero：首屏留给数据，同时常驻显示模式/客服/记忆规模。
+
+    状态不只用颜色区分（离线灰 / 在线绿），同时带文字标签，满足 color-not-only。
+    """
+    mode_label = "离线规则" if offline else "在线 API"
+    mode_color = "#94A3B8" if offline else "#22C55E"
+    who = f"{AGENTS.get(agent_id, '—')}" if agent_id else "—"
     st.markdown(
-        """
-<div class="hero">
-  <h1>🎧 记忆回响 · 客服工作台</h1>
-  <p>输入顾客消息 → 生成草稿 → 采纳或编辑 → 顾客评分 → 系统越用越懂你</p>
+        f"""
+<div class="topbar">
+  <div class="topbar-l">
+    {icon("headset", "#FFFFFF", 20)}
+    <h1>记忆回响 · 客服工作台</h1>
+    <span class="sub">拟稿 → 采纳/编辑 → 评分 → 记忆沉淀</span>
+  </div>
+  <div class="topbar-r">
+    <span class="pill"><span class="dot" style="background:{mode_color}"></span>{esc(mode_label)}</span>
+    <span class="pill">{esc(who)}</span>
+    <span class="pill">记忆 {int(mem_total)}</span>
+  </div>
 </div>
 """,
         unsafe_allow_html=True,
@@ -159,7 +273,12 @@ def render_hero() -> None:
 
 def render_sidebar() -> tuple:
     with st.sidebar:
-        st.markdown("### 🎧 记忆回响")
+        st.markdown(
+            f'<div style="display:flex;align-items:center;gap:8px;margin-bottom:2px">'
+            f'{icon("headset", "#0F172A", 18)}'
+            f'<span style="font-size:.95rem;font-weight:600;color:#0F172A">记忆回响</span></div>',
+            unsafe_allow_html=True,
+        )
         st.caption("电商客服 · 反馈记忆 Agent")
         mode = st.radio("运行模式", ["离线规则", "在线 API"], index=0, horizontal=True)
         offline = mode == "离线规则"
@@ -167,19 +286,29 @@ def render_sidebar() -> tuple:
         agent = get_agent(offline)
         stats = agent.memory.stats(agent_id)
         st.divider()
-        st.markdown(f"**记忆统计** · 共 {stats['total']} 条")
+        st.markdown(
+            f'<div class="card-title" style="margin-bottom:6px">{icon("database", "#334155")}'
+            f'记忆库 · {stats["total"]} 条</div>',
+            unsafe_allow_html=True,
+        )
         if stats["by_type"]:
-            chips = "".join(type_tag(k) for k in stats["by_type"].keys())
-            st.markdown(chips + f"&nbsp;<span style='color:#9aa5b8;font-size:.78rem'>（{dict(stats['by_type'])}）</span>", unsafe_allow_html=True)
+            rows = "".join(
+                f'<div style="display:flex;justify-content:space-between;align-items:center;'
+                f'padding:3px 0;font-size:.78rem">{type_tag(k)}'
+                f'<span style="font-family:var(--font-mono);color:#556274">{v}</span></div>'
+                for k, v in sorted(stats["by_type"].items(), key=lambda kv: -kv[1])
+            )
+            st.markdown(rows, unsafe_allow_html=True)
         else:
             st.caption("（暂无记忆）")
-        if st.button("🔄 重置记忆库", width='stretch'):
+        st.divider()
+        if st.button("重置记忆库", width='stretch', help="清空当前记忆库，演示数据可重新生成"):
             st.session_state["confirm_reset"] = True
         if st.session_state.get("confirm_reset"):
-            st.warning("将清空全部记忆（演示数据可重新生成），确认？")
+            st.warning("将清空全部记忆，此操作不可撤销。确认？")
             c1, c2 = st.columns(2)
             with c1:
-                if st.button("确认清空", width='stretch'):
+                if st.button("确认清空", width='stretch', type="primary"):
                     agent.memory.close()
                     for suffix in ("", "-wal", "-shm"):
                         p = ROOT / "data" / ("workbench.db" + suffix)
@@ -192,70 +321,178 @@ def render_sidebar() -> tuple:
                 if st.button("取消", width='stretch'):
                     st.session_state["confirm_reset"] = False
                     st.rerun()
-        st.markdown('<div class="sidebar-foot">DUT Hackathon S2 · 七牛云赛道<br>Challenge 04 · 反馈记忆 Agent</div>', unsafe_allow_html=True)
-    return agent, agent_id
+        st.markdown(
+            '<div class="sidebar-foot">DUT Hackathon S2 · 七牛云赛道<br>Challenge 04 · 反馈记忆 Agent</div>',
+            unsafe_allow_html=True,
+        )
+    return agent, agent_id, offline, stats["total"]
+
+
+def memory_row(m: dict, score: float | None = None, show_id: bool = False) -> str:
+    """记忆行（工作台/记忆库/仪表盘共用一套渲染，避免三处样式漂移）。
+
+    置信度用色带分三档并同时给出数值，不靠颜色单独表意。
+    """
+    tlabel, tcolor = TYPE_META.get(m["type"], (m["type"], "#64748B"))
+    owner = "团队" if m.get("shared") else "个人"
+    conf = float(m.get("confidence") or 0)
+    conf_cls = "" if conf >= 0.8 else (" warn" if conf >= 0.6 else " low")
+    meta = []
+    if show_id:
+        meta.append(f'<span>#{int(m["id"])}</span>')
+    meta.append(f"<span>置信度 {conf:.2f}</span>")
+    if score is not None:
+        meta.append(f"<span>score {float(score):.2f}</span>")
+    if m.get("version"):
+        meta.append(f'<span>v{int(m["version"])}</span>')
+    if m.get("hit_count") is not None:
+        meta.append(f'<span>命中 {int(m["hit_count"])}</span>')
+    meta.append(f"<span>{esc(owner)}</span>")
+    return (
+        f'<div class="memory-row">'
+        f'<span class="mdot" style="background:{tcolor}"></span>'
+        f'<div class="memory-main">'
+        f'<div class="memory-content">{badge(tlabel, tcolor)}&nbsp;{esc(m["content"])}</div>'
+        f'<div class="confbar"><i class="{conf_cls.strip()}" style="width:{min(100, int(conf * 100))}%"></i></div>'
+        f'<div class="memory-meta">{"".join(meta)}</div>'
+        f"</div></div>"
+    )
+
+
+def stat_tile(label: str, value_html: str, accent: str = "#0369A1") -> str:
+    """KPI 卡片：左侧 3px 语义色条 + 等宽数字。"""
+    return (
+        f'<div class="stat" style="border-left-color:{accent}">'
+        f'<div class="label">{esc(label)}</div><div class="value">{value_html}</div></div>'
+    )
+
+
+def render_rating(agent, agent_id: str) -> None:
+    """顾客评分环节。
+
+    必须在「无 ticket 时提前 return」之前调用：采纳/保存后会清掉 ticket，
+    若放在 return 之后，评分入口永远不会渲染（原实现即如此）。
+    """
+    pending = st.session_state.get("pending_feedback")
+    if pending:
+        st.markdown(
+            f'<div class="card-title" style="margin-top:12px">{icon("star", "#334155")}顾客评分</div>',
+            unsafe_allow_html=True,
+        )
+        st.caption("评分决定记忆强化程度：4-5 星强化 · 3 星轻微强化 · 1-2 星重点强化纠正内容并降低未被认可记忆的置信度。")
+        st.markdown(
+            card(
+                f'{icon("message", "#334155")}待评分的回复',
+                f"<p style='margin:0;font-size:.85rem;line-height:1.65;color:#020617'>"
+                f"{esc(pending.get('final_reply', ''))}</p>",
+            ),
+            unsafe_allow_html=True,
+        )
+        rating = st.select_slider(
+            "顾客对本次回复的评分",
+            options=[1, 2, 3, 4, 5],
+            value=5,
+            format_func=lambda v: f"{v} 星 · " + {1: "很差", 2: "较差", 3: "一般", 4: "满意", 5: "非常满意"}[v],
+        )
+        c1, c2 = st.columns([1, 3])
+        with c1:
+            if st.button("提交评分", type="primary", width='stretch'):
+                result = agent.on_rating(
+                    rating,
+                    agent_id=agent_id,
+                    applied_ids=pending.get("applied_ids", []),
+                    learned_ids=pending.get("learned_ids", []),
+                    intent=pending.get("intent", ""),
+                    customer_msg=pending.get("customer_msg", ""),
+                    draft=pending.get("draft", ""),
+                    final_reply=pending.get("final_reply", ""),
+                )
+                st.session_state.pop("pending_feedback", None)
+                st.session_state["rating_result"] = result["effect"]
+                st.rerun()
+        with c2:
+            st.write("")
+            if st.button("跳过评分", help="不评分，本次不调整记忆置信度"):
+                st.session_state.pop("pending_feedback", None)
+                st.rerun()
+    if st.session_state.get("rating_result"):
+        st.success(st.session_state.pop("rating_result"))
 
 
 def render_workbench(agent, agent_id: str) -> None:
-    st.markdown("### 工单处理")
-    col_msg, col_btn = st.columns([4, 1])
+    # 评分入口必须在提前 return 之前渲染
+    render_rating(agent, agent_id)
+
+    col_msg, col_btn = st.columns([5, 1])
     with col_msg:
         msg = st.text_area(
             "顾客消息",
             value=st.session_state.get("ticket_msg", ""),
-            height=100,
+            height=88,
             key="msg_input",
             help="输入完成后按 Ctrl+Enter 提交，再点「生成草稿」。",
         )
-        st.caption("提示：输入后请按 **Ctrl+Enter** 提交文字。")
     with col_btn:
         st.write("")
         st.write("")
-        if st.button("⚡ 生成草稿", type="primary", width='stretch'):
+        if st.button("生成草稿", type="primary", width='stretch'):
             if msg.strip():
                 st.session_state["ticket_msg"] = msg
-                st.session_state["ticket"] = agent.run_ticket(msg, agent_id=agent_id)
+                with st.spinner("生成中…"):
+                    st.session_state["ticket"] = agent.run_ticket(msg, agent_id=agent_id)
                 st.rerun()
+            else:
+                st.warning("请先输入顾客消息（输入后按 Ctrl+Enter 提交）。")
 
-    st.caption("示例场景：")
-    sample_cols = st.columns(len(SAMPLES))
-    for col, (label, sample) in zip(sample_cols, SAMPLES.items()):
+    sample_cols = st.columns(len(SAMPLES) + 1)
+    with sample_cols[0]:
+        st.caption("示例场景")
+    for col, (label, sample) in zip(sample_cols[1:], SAMPLES.items()):
         with col:
             if st.button(label, width='stretch'):
                 st.session_state["ticket_msg"] = sample
-                st.session_state["ticket"] = agent.run_ticket(sample, agent_id=agent_id)
+                with st.spinner("生成中…"):
+                    st.session_state["ticket"] = agent.run_ticket(sample, agent_id=agent_id)
                 st.rerun()
 
     ticket = st.session_state.get("ticket")
     if not ticket:
         st.markdown(
             card(
-                "使用说明",
-                "<p style='color:#8a94a6;margin:0'>输入顾客消息（或点示例按钮）→ 生成草稿 → 满意点「一键采纳」，不满意点「编辑后采纳」让系统记住你的改法 → 最后给顾客评分。</p>",
+                f'{icon("info", "#334155")}使用说明',
+                "<p style='color:#556274;margin:0;font-size:.85rem;line-height:1.7'>"
+                "输入顾客消息（或点示例场景）→ 生成草稿 → 满意点「一键采纳」，"
+                "不满意点「编辑后采纳」让系统记住你的改法 → 最后给顾客评分。</p>",
             ),
             unsafe_allow_html=True,
         )
         return
 
-    st.divider()
     msg_text = st.session_state.get("ticket_msg", "")
     chat_html = (
         '<div class="chat">'
-        f'<div class="msg-row customer"><div class="bubble c">{esc(msg_text)}</div><div class="avatar c">👤</div></div>'
-        f'<div class="msg-row"><div class="avatar a">🎧</div><div class="bubble a">{esc(ticket.draft)}</div></div>'
+        f'<div class="msg-row customer"><div class="bubble c">{esc(msg_text)}</div>'
+        f'<div class="avatar">{icon("user", "#334155", 14)}</div></div>'
+        f'<div class="msg-row"><div class="avatar a">{icon("headset", "#FFFFFF", 14)}</div>'
+        f'<div class="bubble a">{esc(ticket.draft)}</div></div>'
         "</div>"
     )
-    st.markdown(card("对话", chat_html), unsafe_allow_html=True)
+    st.markdown(card(f'{icon("message", "#334155")}对话', chat_html), unsafe_allow_html=True)
 
-    c1, c2, c3, c4 = st.columns(4)
-    with c1:
-        st.markdown(f'<div class="stat"><div class="label">意图</div><div class="value">{intent_badge(ticket.intent)}</div></div>', unsafe_allow_html=True)
-    with c2:
-        st.markdown(f'<div class="stat"><div class="label">参考记忆</div><div class="value">{len(ticket.memories)} 条</div></div>', unsafe_allow_html=True)
-    with c3:
-        st.markdown(f'<div class="stat"><div class="label">耗时</div><div class="value">{ticket.latency_ms}ms</div></div>', unsafe_allow_html=True)
-    with c4:
-        st.markdown(f'<div class="stat"><div class="label">约 token</div><div class="value">{ticket.token_estimate}</div></div>', unsafe_allow_html=True)
+    _, intent_color = INTENT_META.get(ticket.intent, INTENT_META["general"])
+    tok_note = "网关实测" if ticket.token_source == "api" else "字符估算"
+    cols = st.columns(5)
+    tiles = [
+        ("意图", intent_badge(ticket.intent), intent_color),
+        ("参考记忆", f"{len(ticket.memories)}", "#0369A1"),
+        ("耗时", f"{ticket.latency_ms}<span style='font-size:.7rem;color:#556274'>ms</span>", "#0369A1"),
+        ("token", f"{ticket.token_estimate}", "#0369A1"),
+        ("模型调用", f"{ticket.llm_calls}", "#334155"),
+    ]
+    for col, (label, value, accent) in zip(cols, tiles):
+        with col:
+            st.markdown(stat_tile(label, value, accent), unsafe_allow_html=True)
+    st.caption(f"token 来源：{tok_note}")
 
     ctx = ticket.context
     order = ctx.get("order")
@@ -263,50 +500,48 @@ def render_workbench(agent, agent_id: str) -> None:
         product = ctx.get("product", {})
         st.caption(f"工具上下文：订单 {order['order_id']}（{order['status']}，¥{order['amount']}） · 商品 {product.get('name', '-')}")
 
-    memory_html = ""
     if ticket.memories:
-        rows = []
-        for m in ticket.memories:
-            tlabel, tcolor = TYPE_META.get(m["type"], (m["type"], "#64748b"))
-            owner = "团队" if m.get("shared") else "个人"
-            score = m.get("_score", 0)
-            conf = m.get("confidence", 0.8)
-            rows.append(
-                f'<div class="memory-row">'
-                f'<span class="mdot" style="background:{tcolor}"></span>'
-                f'<div class="memory-main"><div class="memory-content">{badge(tlabel, tcolor)}&nbsp;{esc(m["content"])}</div>'
-                f'<div class="confbar"><i style="width:{min(100, int(conf * 100))}%"></i></div>'
-                f'<div class="memory-meta"><span>置信度 {conf:.2f}</span><span>score {score:.2f}</span><span>{esc(owner)}</span></div>'
-                f"</div></div>"
-            )
-        memory_html = "".join(rows)
+        memory_html = "".join(memory_row(m, score=m.get("_score")) for m in ticket.memories)
     else:
-        memory_html = "<p style='color:#9aa5b8;margin:0'>（本次未参考任何记忆）</p>"
-    st.markdown(card("本次参考记忆", memory_html), unsafe_allow_html=True)
+        memory_html = "<p style='color:#556274;margin:0;font-size:.85rem'>本次未参考任何记忆。</p>"
+    st.markdown(
+        card(f'{icon("brain", "#334155")}本次参考记忆 · {len(ticket.memories)}', memory_html),
+        unsafe_allow_html=True,
+    )
 
     v = ticket.verify
-    chips = ""
-    chips += f'<span class="chip chip-ok">✅ 应用 {len(v["applied"])} 条</span>'
-    chips += f'<span class="chip chip-skip">⏭ 不适用 {len(v["skipped"])} 条</span>'
-    chips += f'<span class="chip chip-miss">❌ 遗漏 {len(v["missed"])} 条</span>'
-    taboo_text = "、".join(v["taboo_hit"]) if v["taboo_hit"] else "无"
-    chips += f'<span class="chip chip-taboo">🚫 禁忌词：{esc(taboo_text)}</span>'
+    verifier = "模型校验" if v.get("verifier") == "llm" else "规则校验"
+    # 每个 chip 都带文字标签，不靠颜色单独表意（color-not-only）
+    chips = (
+        f'<span class="chip chip-ok">{icon("check", "#046C4E", 12)}应用 {len(v["applied"])}</span>'
+        f'<span class="chip chip-skip">不适用 {len(v["skipped"])}</span>'
+        f'<span class="chip chip-miss">遗漏 {len(v["missed"])}</span>'
+    )
+    if v["taboo_hit"]:
+        chips += (
+            f'<span class="chip chip-taboo">{icon("shield", "#BE123C", 12)}'
+            f'禁忌词命中：{esc("、".join(v["taboo_hit"]))}</span>'
+        )
+    else:
+        chips += f'<span class="chip chip-ok">{icon("shield", "#046C4E", 12)}禁忌词 0</span>'
     miss_details = ""
     if v["missed"]:
         miss_details = (
-            "<ul style='margin:8px 0 0;padding-left:18px;color:#b91c1c;font-size:.85rem'>"
+            "<ul style='margin:8px 0 0;padding-left:16px;color:#B91C1C;font-size:.8rem;line-height:1.7'>"
             + "".join(
                 f"<li>{esc(m.get('content'))}（{esc(m.get('reason', '未体现'))}）</li>"
                 for m in v["missed"]
             )
             + "</ul>"
         )
-    st.markdown(card("校验报告", chips + miss_details), unsafe_allow_html=True)
+    st.markdown(
+        card(f'{icon("shield", "#334155")}校验报告 · {verifier}', chips + miss_details),
+        unsafe_allow_html=True,
+    )
 
-    st.divider()
     c1, c2 = st.columns(2)
     with c1:
-        if st.button("✅ 一键采纳（记忆强化）", type="primary", width='stretch'):
+        if st.button("一键采纳", type="primary", width='stretch', help="草稿可直接发送，记忆将在评分后强化"):
             # 强化统一由评分环节触发（apply_rating），此处只登记待评分内容，避免双倍加权
             st.session_state["pending_feedback"] = {
                 "applied_ids": ticket.applied_ids,
@@ -317,18 +552,26 @@ def render_workbench(agent, agent_id: str) -> None:
                 "draft": ticket.draft,
             }
             st.session_state.pop("ticket", None)
-            st.toast("已采纳，请为本次回复评分 🎉")
+            st.toast("已采纳，请为本次回复评分")
             st.rerun()
     with c2:
-        if st.button("✏️ 编辑后采纳", width='stretch'):
+        if st.button("编辑后采纳", width='stretch', help="修改草稿，系统会记住你的改法"):
             st.session_state["editing"] = True
             st.session_state["edit_draft"] = ticket.draft
             st.rerun()
 
     if st.session_state.get("editing"):
-        st.markdown("### 修改草稿")
-        edited = st.text_area("修改后的最终回复", value=st.session_state.get("edit_draft", ""), height=120, help="这是系统要记住的「你的改法」，输入后按 Ctrl+Enter 提交。")
-        if st.button("💾 保存并提炼记忆", type="primary"):
+        st.markdown(
+            f'<div class="card-title" style="margin-top:12px">{icon("edit", "#334155")}修改草稿</div>',
+            unsafe_allow_html=True,
+        )
+        edited = st.text_area(
+            "修改后的最终回复",
+            value=st.session_state.get("edit_draft", ""),
+            height=120,
+            help="这是系统要记住的「你的改法」，输入后按 Ctrl+Enter 提交。",
+        )
+        if st.button("保存并提炼记忆", type="primary"):
             if edited.strip() and edited != ticket.draft:
                 fb = agent.on_feedback(
                     st.session_state.get("ticket_msg", ""),
@@ -337,9 +580,10 @@ def render_workbench(agent, agent_id: str) -> None:
                     agent_id=agent_id,
                     source_ticket="workbench",
                 )
-                new = fb["written"]["inserted"] + fb["written"]["updated"]
+                written = fb["written"]
+                new = written["inserted"] + written["updated"] + written.get("forked", [])
                 if fb["candidates"]:
-                    st.toast(f"已沉淀/更新 {len(new)} 条记忆 🎯")
+                    st.toast(f"已沉淀/更新 {len(new)} 条记忆")
                 else:
                     st.warning("未提炼到新记忆：请确认你真的修改了草稿；在线模式请检查网络与模型是否可用。")
                 st.session_state["pending_feedback"] = {
@@ -356,64 +600,62 @@ def render_workbench(agent, agent_id: str) -> None:
             else:
                 st.warning("回复未变化或为空，未触发记忆提炼。")
 
-    pending = st.session_state.get("pending_feedback")
-    if pending:
-        st.markdown("### 顾客评分")
-        st.caption("评分决定本次记忆的强化程度：4-5 星强化、3 星轻微强化、1-2 星重点强化纠正内容并降低未被认可记忆的置信度。")
-        rating = st.select_slider(
-            "顾客对本次回复的评分",
-            options=[1, 2, 3, 4, 5],
-            value=5,
-            format_func=lambda v: {1: "😞 1 星", 2: "🙁 2 星", 3: "😐 3 星", 4: "😊 4 星", 5: "🤩 5 星"}[v],
-        )
-        if st.button("提交评分", type="primary"):
-            result = agent.on_rating(
-                rating,
-                agent_id=agent_id,
-                applied_ids=pending.get("applied_ids", []),
-                learned_ids=pending.get("learned_ids", []),
-                intent=pending.get("intent", ""),
-                customer_msg=pending.get("customer_msg", ""),
-                draft=pending.get("draft", ""),
-                final_reply=pending.get("final_reply", ""),
-            )
-            st.session_state.pop("pending_feedback", None)
-            st.session_state["rating_result"] = result["effect"]
-            st.rerun()
-    if st.session_state.get("rating_result"):
-        st.success(st.session_state.pop("rating_result"))
-
 
 def render_memory_library(agent, agent_id: str) -> None:
-    st.markdown("### 记忆库")
     rows = agent.memory.list_active(agent_id)
     if not rows:
         st.info("暂无记忆。在「客服工作台」编辑并采纳草稿后，记忆会沉淀在这里。")
         return
-    cards = []
-    for r in rows:
-        tlabel, tcolor = TYPE_META.get(r["type"], (r["type"], "#64748b"))
-        owner = "团队" if r["shared"] else "个人"
-        conf = r["confidence"]
-        cards.append(
-            f'<div class="memory-row">'
-            f'<span class="mdot" style="background:{tcolor}"></span>'
-            f'<div class="memory-main"><div class="memory-content">{badge(tlabel, tcolor)}&nbsp;{esc(r["content"])}</div>'
-            f'<div class="confbar"><i style="width:{min(100, int(conf * 100))}%"></i></div>'
-            f'<div class="memory-meta"><span>#{r["id"]}</span><span>置信度 {conf:.2f}</span><span>版本 v{r["version"]}</span><span>命中 {r["hit_count"]}</span><span>{esc(owner)}</span></div>'
-            f"</div></div>"
+
+    # 筛选：数据密集型界面应提供过滤（skill 反模式：dense + no filtering）
+    f1, f2, f3 = st.columns([2, 2, 3])
+    with f1:
+        types = ["全部"] + sorted({r["type"] for r in rows})
+        pick_type = st.selectbox("类型", types, format_func=lambda t: TYPE_META.get(t, (t, ""))[0] if t != "全部" else "全部")
+    with f2:
+        pick_owner = st.selectbox("归属", ["全部", "团队", "个人"])
+    with f3:
+        kw = st.text_input("搜索内容", placeholder="按关键词过滤记忆")
+
+    view = rows
+    if pick_type != "全部":
+        view = [r for r in view if r["type"] == pick_type]
+    if pick_owner != "全部":
+        want = 1 if pick_owner == "团队" else 0
+        view = [r for r in view if int(r["shared"]) == want]
+    if kw.strip():
+        view = [r for r in view if kw.strip() in r["content"]]
+
+    st.markdown(
+        f'<div class="card-title">{icon("database", "#334155")}'
+        f'记忆库 · 显示 {len(view)} / {len(rows)} 条</div>',
+        unsafe_allow_html=True,
+    )
+    if not view:
+        st.markdown(
+            card("", "<p style='color:#556274;margin:0;font-size:.85rem'>没有符合筛选条件的记忆，试试放宽条件。</p>"),
+            unsafe_allow_html=True,
         )
-    st.markdown('<div class="card">' + "".join(cards) + "</div>", unsafe_allow_html=True)
-    ids = {r["id"]: r["content"] for r in rows}
-    mid = st.selectbox("选择要删除的记忆", list(ids.keys()), format_func=lambda i: f"#{i} {ids[i][:30]}...")
-    if st.button("🗑 删除该记忆（软删除）"):
-        agent.memory.delete(int(mid))
-        st.toast(f"记忆 #{mid} 已标记为废弃")
-        st.rerun()
+        return
+    st.markdown(
+        '<div class="card">' + "".join(memory_row(r, show_id=True) for r in view) + "</div>",
+        unsafe_allow_html=True,
+    )
+
+    ids = {r["id"]: r["content"] for r in view}
+    d1, d2 = st.columns([3, 1])
+    with d1:
+        mid = st.selectbox("选择要删除的记忆", list(ids.keys()), format_func=lambda i: f"#{i} {ids[i][:40]}")
+    with d2:
+        st.write("")
+        st.write("")
+        if st.button("删除该记忆", width='stretch', help="软删除：标记为废弃，保留历史记录"):
+            agent.memory.delete(int(mid))
+            st.toast(f"记忆 #{mid} 已标记为废弃")
+            st.rerun()
 
 
 def render_dashboard(agent, agent_id: str) -> None:
-    st.markdown("### 记忆仪表盘")
     report_path = ROOT / "data" / "eval_report.json"
     if report_path.exists():
         report = json.loads(report_path.read_text(encoding="utf-8"))
@@ -433,10 +675,14 @@ def render_dashboard(agent, agent_id: str) -> None:
                 "指标反映记忆存取链路是否连通，**不代表真实模型能力**。"
                 "模型能力请运行 `python scripts/evaluate.py --online`。"
             )
-            st.markdown("**评测指标**（离线规则基线）")
+            basis_label = "离线规则基线"
         else:
             st.success("**评测口径：真实模型评测**（在线 API）")
-            st.markdown("**评测指标**（在线真实模型）")
+            basis_label = "在线真实模型"
+        st.markdown(
+            f'<div class="card-title">{icon("chart", "#334155")}评测指标 · {esc(basis_label)}</div>',
+            unsafe_allow_html=True,
+        )
         c1, c2, c3, c4 = st.columns(4)
         c1.metric("R3-R5 人工介入率", as_pct("intervention_rate_r3_5"))
         c2.metric("口径一致性", as_pct("policy_consistency"))
@@ -473,25 +719,38 @@ def render_dashboard(agent, agent_id: str) -> None:
                     for r in records
                 ]
             )
-            st.markdown("**逐轮明细**")
-            st.dataframe(df, width='stretch', hide_index=True)
-            st.markdown("**成本与记忆增长趋势**")
+            st.markdown(
+                f'<div class="card-title">{icon("chart", "#334155")}逐轮明细</div>',
+                unsafe_allow_html=True,
+            )
+            st.dataframe(df, width='stretch', hide_index=True, height=228)
+            st.markdown(
+                f'<div class="card-title">{icon("chart", "#334155")}成本与记忆增长趋势</div>',
+                unsafe_allow_html=True,
+            )
             chart = df[["轮次", "token", "记忆数"]].set_index("轮次")
-            st.line_chart(chart)
+            st.line_chart(chart, height=220)
     else:
         st.info("还没有评测数据。先运行 `python scripts/evaluate.py` 生成 data/eval_report.json。")
 
     fb = agent.memory.feedback_stats(agent_id)
     confs = [m["confidence"] for m in agent.memory.list_active(agent_id)]
     avg_conf = round(sum(confs) / len(confs), 2) if confs else 0.0
-    st.markdown("**顾客反馈**")
+    st.markdown(
+        f'<div class="card-title">{icon("star", "#334155")}顾客反馈</div>',
+        unsafe_allow_html=True,
+    )
     f1, f2, f3 = st.columns(3)
-    f1.metric("平均评分", f"{fb['avg_rating']} / 5" if fb["total"] else "暂无")
+    f1.metric("平均评分", f"{fb['avg_rating']} / 5" if fb["total"] else "—")
     f2.metric("评价次数", fb["total"])
-    f3.metric("记忆平均置信度", f"{avg_conf:.2f}")
+    f3.metric("记忆平均置信度", f"{avg_conf:.2f}" if confs else "—")
     if fb["distribution"]:
-        dist_df = pd.DataFrame({"评分": list(fb["distribution"].keys()), "次数": list(fb["distribution"].values())}).sort_values("评分")
-        st.bar_chart(dist_df.set_index("评分"))
+        dist_df = pd.DataFrame(
+            {"评分": list(fb["distribution"].keys()), "次数": list(fb["distribution"].values())}
+        ).sort_values("评分")
+        st.bar_chart(dist_df.set_index("评分"), height=200)
+    else:
+        st.caption("暂无评分数据：在「客服工作台」完成一次回复并提交评分后显示。")
     if fb["by_intent"]:
         st.caption("分场景平均评分：" + "、".join(f"{k} {v['avg']} 分（{v['count']} 次）" for k, v in fb["by_intent"].items()))
 
@@ -502,31 +761,24 @@ def render_dashboard(agent, agent_id: str) -> None:
         st.markdown(chips, unsafe_allow_html=True)
     rows = agent.memory.list_active(agent_id)
     if rows:
-        cards = []
-        for r in rows:
-            tlabel, tcolor = TYPE_META.get(r["type"], (r["type"], "#64748b"))
-            owner = "团队" if r["shared"] else "个人"
-            conf = r["confidence"]
-            cards.append(
-                f'<div class="memory-row">'
-                f'<span class="mdot" style="background:{tcolor}"></span>'
-                f'<div class="memory-main"><div class="memory-content">{badge(tlabel, tcolor)}&nbsp;{esc(r["content"])}</div>'
-                f'<div class="confbar"><i style="width:{min(100, int(conf * 100))}%"></i></div>'
-                f'<div class="memory-meta"><span>#{r["id"]}</span><span>置信度 {conf:.2f}</span><span>版本 v{r["version"]}</span><span>命中 {r["hit_count"]}</span><span>{esc(owner)}</span></div>'
-                f"</div></div>"
-            )
-        st.markdown('<div class="card">' + "".join(cards) + "</div>", unsafe_allow_html=True)
+        st.markdown(
+            '<div class="card">' + "".join(memory_row(r, show_id=True) for r in rows) + "</div>",
+            unsafe_allow_html=True,
+        )
 
-    st.markdown("**学习报告**")
-    st.caption("一键生成 Markdown 报告：记忆学习情况 + 顾客反馈汇总，可下载分享。")
-    if st.button("📊 生成学习报告", type="primary"):
+    st.markdown(
+        f'<div class="card-title">{icon("download", "#334155")}学习报告</div>',
+        unsafe_allow_html=True,
+    )
+    st.caption("生成 Markdown 报告：记忆学习情况 + 顾客反馈汇总，可下载分享。")
+    if st.button("生成学习报告", type="primary"):
         data = build_report(agent.memory, agent_id, offline=agent.settings.offline)
         md = render_markdown(data)
         st.session_state["report_md"] = md
         st.session_state["report_name"] = f"学习报告_{data['generated_at'].replace(':', '-')}.md"
     if st.session_state.get("report_md"):
         st.download_button(
-            "⬇️ 下载报告",
+            "下载报告",
             st.session_state["report_md"],
             file_name=st.session_state["report_name"],
             mime="text/markdown",
@@ -536,8 +788,9 @@ def render_dashboard(agent, agent_id: str) -> None:
 
 
 def main() -> None:
-    render_hero()
-    agent, agent_id = render_sidebar()
+    # 侧栏先渲染：顶栏要用它的模式/客服/记忆规模来显示实时状态
+    agent, agent_id, offline, mem_total = render_sidebar()
+    render_topbar(agent_id, offline, mem_total)
     tab_work, tab_mem, tab_dash = st.tabs(["客服工作台", "记忆库", "记忆仪表盘"])
     with tab_work:
         render_workbench(agent, agent_id)

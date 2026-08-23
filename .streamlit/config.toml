@@ -6,9 +6,10 @@ port = 8501
 gatherUsageStats = false
 
 [theme]
+# 与 app/ui.py 的 Data-Dense Dashboard tokens 保持一致
 base = "light"
-primaryColor = "#4f7cff"
-backgroundColor = "#f4f6fb"
-secondaryBackgroundColor = "#ffffff"
-textColor = "#1b2333"
+primaryColor = "#0369A1"
+backgroundColor = "#F8FAFC"
+secondaryBackgroundColor = "#FFFFFF"
+textColor = "#020617"
 font = "sans serif"
