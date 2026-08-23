@@ -766,6 +766,40 @@ def render_dashboard(agent, agent_id: str) -> None:
     if fb["by_intent"]:
         st.caption("分场景平均评分：" + "、".join(f"{k} {v['avg']} 分（{v['count']} 次）" for k, v in fb["by_intent"].items()))
 
+    st.markdown(
+        f'<div class="card-title">{icon("refresh", "#334155")}记忆维护</div>',
+        unsafe_allow_html=True,
+    )
+    m1, m2 = st.columns([1, 3])
+    with m1:
+        if st.button("执行遗忘检查", width='stretch', help="30 天未使用且 0 命中的记忆进入待淘汰；待淘汰超过 7 天后废弃。"):
+            if not hasattr(agent.memory, "run_forgetting_policy"):
+                try:
+                    agent.memory.close()
+                except Exception:
+                    pass
+                st.cache_resource.clear()
+                st.session_state["forgetting_result"] = {
+                    "reloaded": True,
+                    "scanned": 0,
+                    "pending": 0,
+                    "deprecated": 0,
+                    "decayed": 0,
+                    "skipped_taboo": 0,
+                }
+                st.rerun()
+            st.session_state["forgetting_result"] = agent.memory.run_forgetting_policy()
+            st.rerun()
+    result = st.session_state.pop("forgetting_result", None)
+    if result:
+        if result.get("reloaded"):
+            st.info("检测到旧版缓存，已刷新记忆模块。请再点击一次「执行遗忘检查」。")
+        else:
+            st.success(
+                "遗忘检查完成：扫描 {scanned} 条，进入待淘汰 {pending} 条，废弃 {deprecated} 条，"
+                "降权 {decayed} 条，跳过禁忌词 {skipped_taboo} 条。".format(**result)
+            )
+
     st.markdown("**实时记忆库**")
     stats = agent.memory.stats(agent_id)
     if stats["by_type"]:

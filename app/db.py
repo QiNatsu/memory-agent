@@ -23,6 +23,7 @@ CREATE TABLE IF NOT EXISTS memories (
   status TEXT DEFAULT 'active',
   hit_count INTEGER DEFAULT 0,
   last_used_at TEXT,
+  status_changed_at TEXT,
   created_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_memories_scope ON memories(scope, status);
@@ -56,4 +57,7 @@ def connect(db_path: Path) -> sqlite3.Connection:
 
 def init_db(conn: sqlite3.Connection) -> None:
     conn.executescript(SCHEMA)
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(memories)").fetchall()}
+    if "status_changed_at" not in columns:
+        conn.execute("ALTER TABLE memories ADD COLUMN status_changed_at TEXT")
     conn.commit()

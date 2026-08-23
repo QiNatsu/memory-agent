@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import threading
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import numpy as np
 
@@ -197,7 +197,11 @@ class MemoryStore:
         kill = [r["id"] for r in rows if self._topic_of(r["content"]) == topic]
         if kill:
             placeholders = ",".join("?" * len(kill))
-            self._execute(f"UPDATE memories SET status='deprecated' WHERE id IN ({placeholders})", kill)
+            now = datetime.now().isoformat(timespec="seconds")
+            self._execute(
+                f"UPDATE memories SET status='deprecated', status_changed_at=? WHERE id IN ({placeholders})",
+                [now, *kill],
+            )
             log.debug("口径唯一（%s）：废弃 %s，保留 #%s", topic, kill, keep_id)
 
     def _find_similar(self, cand: dict, agent_id: str) -> dict | None:
@@ -227,8 +231,9 @@ class MemoryStore:
         cur = self._execute(
             """INSERT INTO memories
                (type, scope, content, example, agent_id, shared, embedding, embedding_dim,
-                source_ticket, confidence, version, supersedes, status, hit_count, last_used_at, created_at)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                source_ticket, confidence, version, supersedes, status, hit_count, last_used_at,
+                status_changed_at, created_at)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (
                 cand["type"],
                 cand["scope"],
@@ -245,6 +250,7 @@ class MemoryStore:
                 cand.get("status", "active"),
                 0,
                 "",
+                now,
                 now,
             ),
         )
@@ -385,7 +391,8 @@ class MemoryStore:
 
     def delete(self, mid: int) -> None:
         """软删除：标记 deprecated，保留历史记录。"""
-        self._execute("UPDATE memories SET status='deprecated' WHERE id=?", (mid,))
+        now = datetime.now().isoformat(timespec="seconds")
+        self._execute("UPDATE memories SET status='deprecated', status_changed_at=? WHERE id=?", (now, mid))
         self._commit()
 
     def deprecate_ids(self, ids: list) -> None:
@@ -394,8 +401,102 @@ class MemoryStore:
         if not ids:
             return
         placeholders = ",".join("?" * len(ids))
-        self._execute(f"UPDATE memories SET status='deprecated' WHERE id IN ({placeholders})", ids)
+        now = datetime.now().isoformat(timespec="seconds")
+        self._execute(
+            f"UPDATE memories SET status='deprecated', status_changed_at=? WHERE id IN ({placeholders})",
+            [now, *ids],
+        )
         self._commit()
+
+    # ------------------------------------------------------------- 遗忘策略
+    def run_forgetting_policy(
+        self,
+        days_unused: int = 30,
+        pending_grace_days: int = 7,
+        confidence_decay: float = 0.05,
+    ) -> dict:
+        """执行一次遗忘检查，返回本次处理统计。
+
+        - taboo 是安全项，永不自动遗忘；
+        - 0 命中且长期未使用：active -> pending；
+        - pending 超过宽限期仍未恢复：pending -> deprecated；
+        - 有命中的陈旧记忆不直接废弃，只按周期轻微降置信度。
+        """
+        now_dt = datetime.now()
+        now = now_dt.isoformat(timespec="seconds")
+        stale_cutoff = now_dt - timedelta(days=max(0, int(days_unused)))
+        pending_cutoff = now_dt - timedelta(days=max(0, int(pending_grace_days)))
+        min_conf = self.MIN_CONFIDENCE
+        stats = {
+            "scanned": 0,
+            "pending": 0,
+            "deprecated": 0,
+            "decayed": 0,
+            "skipped_taboo": 0,
+        }
+        with self._lock:
+            rows = self.conn.execute(
+                "SELECT * FROM memories WHERE status IN ('active','pending')"
+            ).fetchall()
+            stats["scanned"] = len(rows)
+            for row in rows:
+                item = dict(row)
+                if item.get("type") == "taboo":
+                    stats["skipped_taboo"] += 1
+                    continue
+
+                status = item.get("status") or "active"
+                ref_time = self._memory_reference_time(item)
+                if status == "pending":
+                    changed_at = self._parse_time(item.get("status_changed_at")) or ref_time
+                    if changed_at <= pending_cutoff:
+                        self.conn.execute(
+                            "UPDATE memories SET status='deprecated', status_changed_at=? WHERE id=?",
+                            (now, int(item["id"])),
+                        )
+                        stats["deprecated"] += 1
+                    continue
+
+                if ref_time > stale_cutoff:
+                    continue
+
+                hit_count = int(item.get("hit_count") or 0)
+                if hit_count == 0:
+                    self.conn.execute(
+                        "UPDATE memories SET status='pending', status_changed_at=? WHERE id=?",
+                        (now, int(item["id"])),
+                    )
+                    stats["pending"] += 1
+                    continue
+
+                action_time = self._parse_time(item.get("status_changed_at")) or ref_time
+                if action_time <= stale_cutoff:
+                    current = float(item.get("confidence") or 0.0)
+                    new_conf = max(min_conf, current - float(confidence_decay))
+                    if new_conf < current:
+                        self.conn.execute(
+                            "UPDATE memories SET confidence=?, status_changed_at=? WHERE id=?",
+                            (new_conf, now, int(item["id"])),
+                        )
+                        stats["decayed"] += 1
+            self.conn.commit()
+        return stats
+
+    @staticmethod
+    def _parse_time(value: str | None) -> datetime | None:
+        if not value:
+            return None
+        try:
+            return datetime.fromisoformat(str(value))
+        except ValueError:
+            return None
+
+    def _memory_reference_time(self, item: dict) -> datetime:
+        return (
+            self._parse_time(item.get("last_used_at"))
+            or self._parse_time(item.get("created_at"))
+            or datetime.min
+        )
 
     # ------------------------------------------------------------- 检索
     MIN_CONFIDENCE = 0.55
