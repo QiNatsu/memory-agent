@@ -104,10 +104,13 @@ def run_eval(agent, with_edit: bool) -> list[dict]:
             "taboo_hit": result.verify["taboo_hit"],
             "token": result.token_estimate,
             "latency_ms": result.latency_ms,
+            "memory_ids": [m["id"] for m in result.memories],
+            "learned_ids": [],
         }
         record["needed_edit"] = needs_edit(record, rd)
         if with_edit and rd.get("edit"):
-            agent.on_feedback(rd["msg"], result.draft, rd["edit"], agent_id=AGENT_ID, source_ticket=rd["name"])
+            fb = agent.on_feedback(rd["msg"], result.draft, rd["edit"], agent_id=AGENT_ID, source_ticket=rd["name"])
+            record["learned_ids"] = fb["written"]["inserted"] + fb["written"]["updated"]
         record["memory_count"] = agent.memory.stats(AGENT_ID)["total"]
         records.append(record)
     return records
@@ -130,6 +133,12 @@ def compute_metrics(records: list[dict], baseline: list[dict] | None) -> dict:
     extra_per_ticket = (total_tok - total_tok_base) / len(records)
     avg_lat = sum(r["latency_ms"] for r in records) / len(records)
     avg_lat_base = sum(r["latency_ms"] for r in baseline) / len(baseline) if baseline else avg_lat
+    learned = [i for r in records for i in r.get("learned_ids", [])]
+    used_ids: set = set()
+    for r in records[2:5]:
+        used_ids.update(r.get("memory_ids", []))
+    utilization = round(len(set(learned) & used_ids) / len(learned), 4) if learned else 1.0
+    avg_draft_len = round(sum(len(r["draft"]) for r in records) / len(records), 1)
     return {
         "intervention_rate_r3_5": round(intervention, 4),
         "second_edit_count_r3_5": sum(1 for r in r3_5 if r["needed_edit"]),
@@ -137,6 +146,8 @@ def compute_metrics(records: list[dict], baseline: list[dict] | None) -> dict:
         "memory_accuracy": round(accuracy, 4),
         "extra_token_per_ticket": round(extra_per_ticket, 1),
         "latency_delta_ms": round(avg_lat - avg_lat_base, 1),
+        "memory_utilization": utilization,
+        "avg_draft_len": avg_draft_len,
         "final_memory_count": records[-1]["memory_count"],
     }
 
@@ -193,6 +204,8 @@ def main() -> None:
     print(f"记忆准确使用率（目标高）: {metrics['memory_accuracy'] * 100:.0f}%")
     print(f"额外 token / 工单（目标 <400）: {metrics['extra_token_per_ticket']:.0f}")
     print(f"延迟增量（目标 <1s）: {metrics['latency_delta_ms']}ms")
+    print(f"记忆利用率（沉淀→被复用）: {metrics['memory_utilization'] * 100:.0f}%")
+    print(f"平均草稿长度: {metrics['avg_draft_len']} 字")
     print(f"禁忌词识别率: {taboo_detect_rate * 100:.0f}%（误报 {false_positive} 条）")
     print(f"最终记忆库规模: {metrics['final_memory_count']} 条")
     if baseline_records:

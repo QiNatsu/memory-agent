@@ -12,8 +12,13 @@ from .memory import MemoryStore
 from .tools import ToolRegistry, classify_intent
 from .verify import check_applied, check_taboo
 
-SYSTEM_BASE = """你是电商客服助手，根据工具查询结果与客服偏好，生成可直接采纳的回复草稿。
-要求：礼貌、清晰、口语化、不编造信息；信息不足时明确说明需要补充什么。"""
+SYSTEM_BASE = """你是电商客服助手，为客服生成可直接采纳的回复草稿。
+要求：
+1. 简洁：通常 3-4 句以内，不啰嗦、不说空话；
+2. 结构：称呼 → 道歉/安抚（如需）→ 关键信息 → 下一步行动或结束语；
+3. 信息以【本次工单上下文】为准，不编造；信息不足时明确说明需要补充什么；
+4. 遵循提示词中注入的个人风格与团队口径，冲突时团队口径优先；禁忌词区块中的说法绝不可出现；
+5. 不要向顾客提及"记忆""偏好""系统"等内部概念。"""
 
 
 @dataclass
@@ -41,29 +46,37 @@ class CustomerServiceAgent:
         ctx = self.tools.fetch_context(customer_msg, order_id, intent)
         memories = self.memory.retrieve(customer_msg, agent_id, intent=intent)
         prompt = self._build_prompt(customer_msg, ctx, memories, agent_id)
-        try:
-            draft = self.llm.chat([{"role": "system", "content": prompt}])
-        except LLMError as exc:
-            draft = f"（草稿生成失败：{exc}，请重试）"
+        draft = self._safe_chat(prompt)
+        regenerated = False
         taboo_hits = check_taboo(draft, memories)
         if taboo_hits:
-            retry = prompt + "\n\n注意：上版草稿包含禁忌词：" + "、".join(taboo_hits) + "。请重写并规避。"
-            try:
-                draft = self.llm.chat([{"role": "system", "content": retry}])
-            except LLMError as exc:
-                draft = f"（草稿生成失败：{exc}，请重试）"
+            draft = self._safe_chat(prompt, "上版草稿包含禁忌词：" + "、".join(taboo_hits) + "。请重写并规避。")
+            regenerated = True
         report = check_applied(memories, draft, use_llm=True, llm=self.llm, intent=intent)
+        missed = [m["content"] for m in report.get("missed", [])]
+        if missed and not regenerated and memories:
+            draft = self._safe_chat(prompt, "上版草稿未体现以下偏好/口径：" + "；".join(missed[:3]) + "。请重写并自然融入。")
+            report = check_applied(memories, draft, use_llm=True, llm=self.llm, intent=intent)
         latency_ms = int((time.time() - start) * 1000)
         token_estimate = (len(prompt) + len(draft)) // 2
         return TicketResult(draft, intent, ctx, memories, report, token_estimate, latency_ms)
 
     def on_feedback(self, customer_msg: str, draft: str, final_reply: str, agent_id: str = "agent_01", source_ticket: str = "") -> dict:
-        """客服编辑草稿后调用：提炼候选 → 存储，返回写入结果与候选。"""
-        candidates = self.memory.extract_feedback(customer_msg, draft, final_reply, agent_id)
+        """客服编辑草稿后调用：提炼候选 → 存储 → 处理 supersedes，返回写入结果。"""
+        extracted = self.memory.extract_feedback(customer_msg, draft, final_reply, agent_id)
+        candidates = extracted["candidates"]
         for c in candidates:
             c["source_ticket"] = source_ticket
-        result = self.memory.add_candidates(candidates, agent_id)
-        return {"candidates": candidates, "written": result}
+        written = self.memory.add_candidates(candidates, agent_id)
+        self.memory.deprecate_ids(extracted["supersedes"])
+        return {"candidates": candidates, "written": written, "supersedes": extracted["supersedes"]}
+
+    def _safe_chat(self, prompt: str, note: str = "") -> str:
+        content = prompt + (("\n\n注意：" + note) if note else "")
+        try:
+            return self.llm.chat([{"role": "system", "content": content}])
+        except LLMError as exc:
+            return f"（草稿生成失败：{exc}，请重试）"
 
     def adopt(self, result: TicketResult, agent_id: str = "agent_01") -> None:
         """一键采纳：正例信号，强化被应用的记忆。"""

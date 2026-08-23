@@ -118,17 +118,17 @@ class LLMClient:
         msg = str(data.get("customer_msg", ""))
         mems: list[dict] = []
         if "48 小时" in final or "48小时内" in final:
-            mems.append({"type": "rule", "scope": "cs_policy", "content": "发货时效统一口径：'订单将在48小时内发出'", "confidence": 0.95, "shared": True})
+            mems.append({"type": "rule", "scope": "cs_policy", "content": "发货时效统一口径：'订单将在48小时内发出'", "confidence": 0.95, "shared": True, "example": "修正前：您的快递正在运输中；修正后：亲，订单将在48小时内发出，请留意物流更新"})
         if "24 小时" in final or "24小时内" in final:
-            mems.append({"type": "rule", "scope": "cs_policy", "content": "发货时效统一口径：'订单将在24小时内发出'", "confidence": 0.95, "shared": True})
+            mems.append({"type": "rule", "scope": "cs_policy", "content": "发货时效统一口径：'订单将在24小时内发出'", "confidence": 0.95, "shared": True, "example": "修正前：48小时内发出；修正后：订单将在24小时内发出"})
         if "亲" in final:
-            mems.append({"type": "preference", "scope": "cs_style", "content": "称呼用'亲'，语气亲切", "confidence": 0.9})
+            mems.append({"type": "preference", "scope": "cs_style", "content": "称呼用'亲'，语气亲切", "confidence": 0.9, "example": "修正前：您好，您的快递正在运输中；修正后：亲，不好意思让您久等了"})
         if "不好意思" in final or "久等" in final:
-            mems.append({"type": "preference", "scope": "cs_style", "content": "先道歉安抚情绪（如'不好意思让您久等了'），再解释信息", "confidence": 0.9})
+            mems.append({"type": "preference", "scope": "cs_style", "content": "先道歉安抚情绪（如'不好意思让您久等了'），再解释信息", "confidence": 0.9, "example": "修正前：请耐心等待；修正后：不好意思让您久等了，我们会尽快处理"})
         if "请耐心等待" in draft and "请耐心等待" not in final:
-            mems.append({"type": "taboo", "scope": "cs_policy", "content": "禁用'请耐心等待'等敷衍话术", "confidence": 0.85, "shared": True})
+            mems.append({"type": "taboo", "scope": "cs_policy", "content": "禁用'请耐心等待'等敷衍话术", "confidence": 0.85, "shared": True, "example": "修正前：请耐心等待；修正后：我们会为您跟进处理"})
         if any(k in msg for k in ("投诉", "欺诈", "诈骗", "货不对板", "假货", "骗人")):
-            mems.append({"type": "workflow", "scope": "cs_policy", "content": "投诉类流程：先道歉 → 查单 → 给方案 → 补偿", "confidence": 0.9, "shared": True})
+            mems.append({"type": "workflow", "scope": "cs_policy", "content": "投诉类流程：先道歉 → 查单 → 给方案 → 补偿", "confidence": 0.9, "shared": True, "example": "投诉场景：先道歉，再查单，给方案，必要时补偿"})
         return mems
 
     def _offline_reply(self, system: str, user: str) -> str:
@@ -189,16 +189,20 @@ class LLMClient:
 
     @staticmethod
     def _policy_text(text: str) -> str:
-        if "【团队业务口径】" not in text:
+        # 用 rfind：系统提示词里也会提到该标记，真正的记忆区块在末尾
+        marker = "【团队业务口径】"
+        idx = text.rfind(marker)
+        if idx < 0:
             return ""
-        seg = text.split("【团队业务口径】", 1)[1]
-        return seg.split("\n\n", 1)[0]
+        return text[idx + len(marker):].split("\n\n", 1)[0]
 
     @staticmethod
     def _taboo_from_prompt(text: str) -> list[str]:
-        if "【禁忌词】" not in text:
+        marker = "【禁忌词】"
+        idx = text.rfind(marker)
+        if idx < 0:
             return []
-        seg = text.split("【禁忌词】", 1)[1].split("\n\n", 1)[0]
+        seg = text[idx + len(marker):].split("\n\n", 1)[0]
         return extract_quoted_words(seg)
 
     @staticmethod

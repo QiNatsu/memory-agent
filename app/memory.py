@@ -14,15 +14,18 @@ from .embeddings import Embedder
 from .llm import LLMClient, LLMError
 from .textutil import cosine, normalize
 
-EXTRACT_PROMPT = """你是客服个性化偏好提炼器。根据以下材料，提炼可复用的客服偏好与业务口径。
+EXTRACT_PROMPT = """你是客服个性化偏好提炼器。根据「顾客咨询 + Agent 草稿 + 客服最终回复 + 现有记忆」提炼新的或需要更新的偏好。
 要求：
-1. 输出 JSON，格式为 {"memories": [...]}，每个元素含 type/scope/content/confidence/shared；
-2. type 只能是 preference（风格偏好）、rule（业务口径）、workflow（处理流程）、taboo（禁忌词）、fact（产品事实）之一；
-3. scope 只能是 cs_style（个人风格）或 cs_policy（团队口径）或 product:{商品ID} 之一；
-4. content 必须是可泛化规则，不超过 100 字；
-5. 顾客的临时要求（改地址、本次优惠）不要提炼；
-6. confidence：显式指令 0.9-1.0，编辑修正 0.7-0.9，采纳正例 0.5-0.7；
-7. 若存在明显应避免的说法（如敷衍话术），单独输出一条 type=taboo 的记忆。"""
+1. 输出 JSON：{"memories":[...], "supersedes":[...]}；supersedes 填被本条新记忆取代的现有记忆 id（没有则空数组）；
+2. memories 每个元素含 type/scope/content/confidence/shared/example；
+3. type 只能是 preference / rule / workflow / taboo / fact 之一；
+4. scope 只能是 cs_style / cs_policy / product:{商品ID} 之一；
+5. content 必须是"可执行、可检查"的规则：说明什么场景下做什么/不做什么，不超过 80 字；避免"态度好一点"这类模糊表述；
+6. 一条记忆只讲一条规则；明显应避免的说法单独输出一条 type=taboo；
+7. 与现有记忆重复且无需变更的，不要重复输出；需要更新的，输出新版本并在 supersedes 中给出旧 id；
+8. confidence：显式指令 0.9-1.0，编辑修正 0.7-0.9，单次示例 0.5-0.7；
+9. example 记录修正前后对比（不含引号）；
+10. 只输出 JSON，不要输出任何解释文字。"""
 
 _TYPE_HINTS = {
     "taboo": ["禁用", "不要", "避免", "禁止"],
@@ -182,6 +185,15 @@ class MemoryStore:
         self._execute("UPDATE memories SET status='deprecated' WHERE id=?", (mid,))
         self._commit()
 
+    def deprecate_ids(self, ids: list) -> None:
+        """批量软删除（用于提炼结果中 supersedes 指定的旧记忆）。"""
+        ids = [int(i) for i in ids or [] if i]
+        if not ids:
+            return
+        placeholders = ",".join("?" * len(ids))
+        self._execute(f"UPDATE memories SET status='deprecated' WHERE id IN ({placeholders})", ids)
+        self._commit()
+
     # ------------------------------------------------------------- 检索
     def retrieve(self, query: str, agent_id: str, top_k: int | None = None, intent: str = "") -> list[dict]:
         top_k = top_k or self.settings.top_k
@@ -241,6 +253,13 @@ class MemoryStore:
         return min(1.0, hits / max(1, len(set(c))))
 
     # ------------------------------------------------------------- 注入
+    @staticmethod
+    def _fmt_memory_line(m: dict) -> str:
+        line = f"- {m['content']}"
+        if m.get("example"):
+            line += f"（示例：{str(m['example'])[:70]}）"
+        return line
+
     def build_memory_block(self, memories: list[dict]) -> str:
         style = [m for m in memories if m["scope"] == "cs_style"]
         policy = [m for m in memories if m["scope"] == "cs_policy" and m["type"] != "taboo"]
@@ -249,34 +268,47 @@ class MemoryStore:
         lines: list[str] = []
         if style:
             lines.append("【客服个人风格】")
-            lines += [f"- {m['content']}" for m in style]
+            lines += [self._fmt_memory_line(m) for m in style]
         if policy:
             lines.append("【团队业务口径】（必须遵守，全员一致）")
-            lines += [f"- {m['content']}" for m in policy]
+            lines += [self._fmt_memory_line(m) for m in policy]
         if product:
             lines.append("【产品专属口径】")
-            lines += [f"- {m['content']}" for m in product]
+            lines += [self._fmt_memory_line(m) for m in product]
         if taboo:
             lines.append("【禁忌词】（草稿中禁止出现）")
-            lines += [f"- {m['content']}" for m in taboo]
+            lines += [self._fmt_memory_line(m) for m in taboo]
         return "\n".join(lines)
 
     # ------------------------------------------------------------- 反馈提炼
-    def extract_feedback(self, customer_msg: str, draft: str, final_reply: str, agent_id: str) -> list[dict]:
-        user = json.dumps({"customer_msg": customer_msg, "draft": draft, "final_reply": final_reply}, ensure_ascii=False)
+    def extract_feedback(self, customer_msg: str, draft: str, final_reply: str, agent_id: str) -> dict:
+        """提炼反馈 → 返回 {"candidates": [...], "supersedes": [id...]}。"""
+        existing = [
+            {"id": m["id"], "type": m["type"], "scope": m["scope"], "content": m["content"]}
+            for m in self.list_active(agent_id)
+        ]
+        user = json.dumps(
+            {
+                "customer_msg": customer_msg,
+                "draft": draft,
+                "final_reply": final_reply,
+                "existing_memories": existing,
+            },
+            ensure_ascii=False,
+        )
         messages = [
             {"role": "system", "content": EXTRACT_PROMPT},
             {"role": "user", "content": user},
         ]
         try:
-            data = self.llm.chat_json(messages, model=self.settings.extract_model, max_tokens=2000, temperature=0.2)
+            data = self.llm.chat_json(messages, model=self.settings.extract_model, max_tokens=4000, temperature=0.2)
         except LLMError:
-            return []
+            return {"candidates": [], "supersedes": []}
         if isinstance(data, dict) and isinstance(data.get("memories"), list):
-            return data["memories"]
+            return {"candidates": data["memories"], "supersedes": data.get("supersedes") or []}
         if isinstance(data, list):
-            return data
-        return []
+            return {"candidates": data, "supersedes": []}
+        return {"candidates": [], "supersedes": []}
 
     # ------------------------------------------------------------- 展示
     def list_active(self, agent_id: str) -> list[dict]:
