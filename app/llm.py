@@ -236,21 +236,27 @@ class LLMClient:
     def _offline_reply(self, system: str, user: str) -> str:
         customer_msg = self._find_after(system, "顾客消息：", "\n请生成回复草稿") or user
         policy_block = self._policy_text(system)
+        context_block = self._context_text(system)
+        all_policy_text = policy_block + "\n" + context_block
         policy_phrase = None
-        if "24 小时" in policy_block or "24小时内" in policy_block:
+        if "24 小时" in all_policy_text or "24小时内" in all_policy_text:
             policy_phrase = "将在24小时内发出"
-        elif "48 小时" in policy_block or "48小时内" in policy_block:
+        elif "48 小时" in all_policy_text or "48小时内" in all_policy_text:
             policy_phrase = "将在48小时内发出"
+        refund_policy = self._find_after(system, "退款政策：", "\n")
+        exchange_policy = self._find_after(system, "换货政策：", "\n")
+        after_sales_policy = self._find_after(system, "售后政策：", "\n")
         style_block = self._style_text(system)
         apology = ("先道歉" in style_block) or ("道歉安抚" in style_block) or ("不好意思" in style_block)
         call_qin = "称呼用'亲'" in style_block
         workflow = "补偿" in policy_block and "投诉" in customer_msg
         taboo_words = self._taboo_from_prompt(system)
-        order_status = self._find_after(system, "状态：", "，")
-        logistics_node = self._latest_node(system)
-        product_name = self._find_after(system, "商品：", "，")
-        price = self._find_after(system, "价格：", "元")
-        color = self._find_after(system, "颜色：", "，")
+        order_status = self._find_after(context_block, "状态：", "，")
+        logistics_node = self._latest_node(context_block)
+        product_name = self._find_after(context_block, "商品：", "，")
+        price = self._find_after(context_block, "价格：", "元")
+        color = self._find_after(context_block, "颜色：", "，")
+        has_order_id = bool(re.search(r"ORD-\d+", customer_msg))
         greet_parts: list[str] = []
         body_parts: list[str] = []
         if call_qin:
@@ -260,6 +266,12 @@ class LLMClient:
         template = self._template_text(policy_block, self._intent_label(customer_msg))
         if template:
             body_parts = [template]
+        elif (
+            any(k in customer_msg for k in ("快递", "物流", "发货", "到哪", "多久", "什么时候到", "运单"))
+            and not order_status
+            and not has_order_id
+        ):
+            body_parts.append("麻烦您提供一下订单号，我帮您核实最新物流和发货进度。")
         elif any(k in customer_msg for k in ("投诉", "欺诈", "诈骗", "货不对板", "假货", "骗人", "不符", "不一样")):
             body_parts.append("非常抱歉给您带来不便！")
             if "询问" in policy_block:
@@ -267,16 +279,30 @@ class LLMClient:
             body_parts.append("我已经为您核实，")
             if order_status:
                 body_parts.append(f"您的订单{order_status}。")
+            if after_sales_policy:
+                body_parts.append(f"售后口径是{after_sales_policy}。")
+            if "历史咨询：" in context_block:
+                body_parts.append("我也会参考您此前的咨询记录一起跟进。")
             if workflow:
                 body_parts.append("我们会根据情况为您提供补偿方案。")
             body_parts.append("请您留下联系方式，我们会优先跟进处理。")
         elif "退货" in customer_msg or "退款" in customer_msg or "换货" in customer_msg:
-            body_parts.append("您的订单符合相应政策，可在订单页提交申请，我们会尽快审核处理。")
-        elif "优惠" in customer_msg or "便宜" in customer_msg or "打折" in customer_msg or "价格" in customer_msg:
-            body_parts.append("目前暂无额外优惠，您可以关注店铺活动，已为您登记提醒。")
+            if product_name:
+                body_parts.append(f"我看了下，您这单商品是{product_name}。")
+            if order_status:
+                body_parts.append(f"订单当前状态是{order_status}。")
+            if "换货" in customer_msg and exchange_policy:
+                body_parts.append(f"换货政策是{exchange_policy}。")
+            elif refund_policy:
+                body_parts.append(f"退款政策是{refund_policy}。")
+            else:
+                body_parts.append("您的订单符合相应政策。")
+            body_parts.append("您可以在订单页提交申请，我们会尽快审核处理。")
         elif any(k in customer_msg for k in ("有货", "颜色", "库存", "规格", "尺寸", "型号", "商品")):
             color_txt = f"{color}款有货" if color else "现货充足"
             body_parts.append(f"该商品{color_txt}，价格{price}元，欢迎下单～")
+        elif "优惠" in customer_msg or "便宜" in customer_msg or "打折" in customer_msg or "价格" in customer_msg:
+            body_parts.append("目前暂无额外优惠，您可以关注店铺活动，已为您登记提醒。")
         else:
             if policy_phrase:
                 body_parts.append(f"您的订单{policy_phrase}。")
@@ -306,6 +332,16 @@ class LLMClient:
             return ""
         seg = text[idx + len(marker):]
         end = seg.find("【")
+        return seg[:end] if end >= 0 else seg
+
+    @staticmethod
+    def _context_text(text: str) -> str:
+        marker = "【本次工单上下文】"
+        idx = text.rfind(marker)
+        if idx < 0:
+            return ""
+        seg = text[idx + len(marker):]
+        end = seg.find("顾客消息：")
         return seg[:end] if end >= 0 else seg
 
     @staticmethod

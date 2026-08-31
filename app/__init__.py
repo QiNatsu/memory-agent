@@ -8,6 +8,7 @@ from .llm import LLMClient
 from .embeddings import Embedder
 from .tools import ToolRegistry
 from .memory import MemoryStore
+from .session import SessionStore
 from .agent import CustomerServiceAgent
 
 __version__ = "0.1.0"
@@ -44,4 +45,5 @@ def build_agent(settings: "Settings | None" = None, offline: "bool | None" = Non
     embedder = Embedder(settings)
     tools = ToolRegistry(settings.data_dir)
     memory = MemoryStore(settings, embedder, llm)
-    return CustomerServiceAgent(settings, llm, embedder, tools, memory)
+    sessions = SessionStore(memory.conn)
+    return CustomerServiceAgent(settings, llm, embedder, tools, memory, sessions)

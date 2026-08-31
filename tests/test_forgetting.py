@@ -119,3 +119,72 @@ def test_empty_last_used_falls_back_to_created_at(store):
     store.run_forgetting_policy(days_unused=30)
 
     assert _row(store, mid)["status"] == "pending"
+
+
+def test_lifecycle_stats_and_status_list_include_pending(store):
+    active = store.add_candidates([_cand("结尾加一句感谢")], AGENT)["inserted"][0]
+    pending = store.add_candidates([_cand("称呼用亲")], AGENT)["inserted"][0]
+    store._execute(
+        "UPDATE memories SET status='pending', status_changed_at=? WHERE id=?",
+        (_ago(1), pending),
+    )
+    store._commit()
+
+    stats = store.lifecycle_stats(AGENT)
+    pending_rows = store.list_by_status(AGENT, "pending")
+
+    assert stats["active"] == 1
+    assert stats["pending"] == 1
+    assert stats["total"] == 2
+    assert [r["id"] for r in pending_rows] == [pending]
+    assert active not in [r["id"] for r in pending_rows]
+
+
+def test_restore_pending_memory_returns_it_to_retrieval(store):
+    mid = store.add_candidates([_cand("结尾加一句感谢")], AGENT)["inserted"][0]
+    store._execute(
+        "UPDATE memories SET status='pending', status_changed_at=? WHERE id=?",
+        (_ago(1), mid),
+    )
+    store._commit()
+
+    result = store.restore_memory(mid, actor_id="admin_01", note="仍然有效")
+
+    assert result["restored"] is True
+    assert result["previous_status"] == "pending"
+    assert _row(store, mid)["status"] == "active"
+    assert store.retrieve("感谢", AGENT, top_k=1)[0]["id"] == mid
+    assert store.list_memory_versions(mid)[0]["snapshot_reason"] == "before_restore"
+
+
+def test_manual_deprecate_pending_memory_keeps_snapshot(store):
+    mid = store.add_candidates([_cand("过期活动：满99减10")], AGENT)["inserted"][0]
+    store._execute(
+        "UPDATE memories SET status='pending', status_changed_at=? WHERE id=?",
+        (_ago(1), mid),
+    )
+    store._commit()
+
+    result = store.deprecate_memory(mid, actor_id="admin_01", note="活动已结束")
+
+    assert result["deprecated"] is True
+    assert result["previous_status"] == "pending"
+    assert _row(store, mid)["status"] == "deprecated"
+    assert store.retrieve("优惠", AGENT, top_k=1) == []
+    assert store.list_memory_versions(mid)[0]["snapshot_reason"] == "before_manual_deprecate"
+
+
+def test_confidence_decay_keeps_version_snapshot(store):
+    mid = store.add_candidates([_cand("投诉类先道歉再给方案", confidence=0.9)], AGENT)["inserted"][0]
+    store._execute(
+        "UPDATE memories SET hit_count=2, created_at=?, last_used_at=?, status_changed_at=? WHERE id=?",
+        (_ago(60), _ago(60), _ago(60), mid),
+    )
+    store._commit()
+
+    result = store.run_forgetting_policy(days_unused=30)
+    history = store.list_memory_versions(mid)
+
+    assert result["decayed"] == 1
+    assert history[0]["snapshot_reason"] == "before_forgetting_decay"
+    assert history[0]["confidence"] == pytest.approx(0.9)

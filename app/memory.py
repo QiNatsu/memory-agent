@@ -93,6 +93,228 @@ class MemoryStore:
         with self._lock:
             self.conn.commit()
 
+    # ------------------------------------------------------------- 候选审核
+    def submit_candidates_for_review(
+        self,
+        candidates: list[dict],
+        agent_id: str,
+        source_ticket: str = "",
+        supersedes: list | None = None,
+    ) -> dict:
+        """把提炼结果放入候选池，等待管理员审核后再进入正式记忆库。"""
+        pending: list[int] = []
+        skipped: list[dict] = []
+        now = datetime.now().isoformat(timespec="seconds")
+        supersedes_text = ",".join(str(int(i)) for i in (supersedes or []) if i)
+        with self._lock:
+            for raw in candidates or []:
+                cand = normalize_candidate(raw)
+                content = str(cand.get("content", "")).strip()
+                if not content:
+                    skipped.append({"candidate": raw, "reason": "empty_content"})
+                    continue
+                cur = self.conn.execute(
+                    """INSERT INTO memory_candidates
+                       (type, scope, content, example, agent_id, shared, source_ticket, confidence,
+                        supersedes_ids, status, created_at)
+                       VALUES (?,?,?,?,?,?,?,?,?,'pending',?)""",
+                    (
+                        cand["type"],
+                        cand["scope"],
+                        content,
+                        cand.get("example", ""),
+                        agent_id,
+                        1 if cand.get("shared") else 0,
+                        cand.get("source_ticket") or source_ticket,
+                        float(cand.get("confidence", 0.8)),
+                        supersedes_text,
+                        now,
+                    ),
+                )
+                pending.append(int(cur.lastrowid))
+            self.conn.commit()
+        return {"pending": pending, "skipped": skipped}
+
+    def list_candidates(self, status: str = "pending", agent_id: str | None = None, limit: int = 50) -> list[dict]:
+        sql = "SELECT * FROM memory_candidates WHERE status=?"
+        args: list = [status]
+        if agent_id:
+            sql += " AND agent_id=?"
+            args.append(agent_id)
+        sql += " ORDER BY id DESC LIMIT ?"
+        args.append(limit)
+        rows = self._execute(sql, args).fetchall()
+        return [dict(r) for r in rows]
+
+    def candidate_stats(self, agent_id: str | None = None) -> dict:
+        sql = "SELECT status, COUNT(*) AS n FROM memory_candidates"
+        args: list = []
+        if agent_id:
+            sql += " WHERE agent_id=?"
+            args.append(agent_id)
+        sql += " GROUP BY status"
+        rows = self._execute(sql, args).fetchall()
+        by_status = {r["status"]: int(r["n"]) for r in rows}
+        return {"total": sum(by_status.values()), "by_status": by_status}
+
+    def approve_candidate(self, candidate_id: int, reviewer_id: str = "admin", note: str = "") -> dict:
+        """审核通过候选：写入正式记忆库，并把候选状态标为 approved。"""
+        row = self._execute("SELECT * FROM memory_candidates WHERE id=?", (int(candidate_id),)).fetchone()
+        if not row:
+            return {"approved": False, "reason": "not_found", "written": {"inserted": [], "updated": [], "forked": []}}
+        cand = dict(row)
+        if cand.get("status") != "pending":
+            return {"approved": False, "reason": "not_pending", "written": {"inserted": [], "updated": [], "forked": []}}
+        payload = {
+            "type": cand["type"],
+            "scope": cand["scope"],
+            "content": cand["content"],
+            "example": cand.get("example", ""),
+            "confidence": cand.get("confidence", 0.8),
+            "shared": bool(cand.get("shared")),
+            "source_ticket": cand.get("source_ticket", ""),
+        }
+        written = self.add_candidates([payload], cand["agent_id"])
+        learned_ids = written["inserted"] + written["updated"] + written.get("forked", [])
+        supersedes = self._parse_ids(cand.get("supersedes_ids"))
+        if supersedes:
+            self.deprecate_ids(supersedes)
+        now = datetime.now().isoformat(timespec="seconds")
+        self._execute(
+            """UPDATE memory_candidates
+               SET status='approved', reviewer_id=?, review_note=?, memory_ids=?, reviewed_at=?
+               WHERE id=?""",
+            (reviewer_id, note, ",".join(str(i) for i in learned_ids), now, int(candidate_id)),
+        )
+        self._commit()
+        return {"approved": True, "written": written, "memory_ids": learned_ids}
+
+    def reject_candidate(self, candidate_id: int, reviewer_id: str = "admin", note: str = "") -> dict:
+        """审核驳回候选：不写入正式记忆库，只记录审核人和原因。"""
+        row = self._execute("SELECT status FROM memory_candidates WHERE id=?", (int(candidate_id),)).fetchone()
+        if not row:
+            return {"rejected": False, "reason": "not_found"}
+        if row["status"] != "pending":
+            return {"rejected": False, "reason": "not_pending"}
+        now = datetime.now().isoformat(timespec="seconds")
+        self._execute(
+            """UPDATE memory_candidates
+               SET status='rejected', reviewer_id=?, review_note=?, reviewed_at=?
+               WHERE id=?""",
+            (reviewer_id, note, now, int(candidate_id)),
+        )
+        self._commit()
+        return {"rejected": True}
+
+    @staticmethod
+    def _parse_ids(text: str | None) -> list[int]:
+        ids: list[int] = []
+        for part in str(text or "").split(","):
+            part = part.strip()
+            if not part:
+                continue
+            try:
+                ids.append(int(part))
+            except ValueError:
+                continue
+        return ids
+
+    # ------------------------------------------------------------- 版本历史
+    def _snapshot_memory(self, memory_id: int, reason: str, actor_id: str = "system") -> int | None:
+        row = self._execute("SELECT * FROM memories WHERE id=?", (int(memory_id),)).fetchone()
+        if not row:
+            return None
+        item = dict(row)
+        now = datetime.now().isoformat(timespec="seconds")
+        cur = self.conn.execute(
+            """INSERT INTO memory_versions
+               (memory_id, version, type, scope, content, example, agent_id, shared, source_ticket,
+                confidence, supersedes, status, hit_count, last_used_at, status_changed_at,
+                original_created_at, snapshot_reason, actor_id, created_at)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (
+                int(item["id"]),
+                int(item.get("version") or 1),
+                item["type"],
+                item["scope"],
+                item["content"],
+                item.get("example", ""),
+                item["agent_id"],
+                int(item.get("shared") or 0),
+                item.get("source_ticket", ""),
+                float(item.get("confidence") or 0.8),
+                item.get("supersedes"),
+                item.get("status", "active"),
+                int(item.get("hit_count") or 0),
+                item.get("last_used_at", ""),
+                item.get("status_changed_at", ""),
+                item.get("created_at", ""),
+                reason,
+                actor_id,
+                now,
+            ),
+        )
+        return int(cur.lastrowid)
+
+    def list_memory_versions(self, memory_id: int) -> list[dict]:
+        rows = self._execute(
+            "SELECT * FROM memory_versions WHERE memory_id=? ORDER BY id DESC",
+            (int(memory_id),),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def rollback_memory(self, memory_id: int, history_id: int, actor_id: str = "admin", note: str = "") -> dict:
+        """回滚到某个历史快照。回滚本身会升一个新版本，保留完整审计链。"""
+        current = self._execute("SELECT * FROM memories WHERE id=?", (int(memory_id),)).fetchone()
+        target = self._execute(
+            "SELECT * FROM memory_versions WHERE id=? AND memory_id=?",
+            (int(history_id), int(memory_id)),
+        ).fetchone()
+        if not current:
+            return {"rolled_back": False, "reason": "memory_not_found"}
+        if not target:
+            return {"rolled_back": False, "reason": "version_not_found"}
+        current_item = dict(current)
+        target_item = dict(target)
+        with self._lock:
+            self._snapshot_memory(int(memory_id), "before_rollback", actor_id=actor_id)
+            vec = self.embedder.embed_one(target_item["content"])
+            new_version = int(current_item.get("version") or 1) + 1
+            now = datetime.now().isoformat(timespec="seconds")
+            source = target_item.get("source_ticket") or ""
+            suffix = f"rollback:{target_item['version']}"
+            source_ticket = f"{source}|{suffix}" if source else suffix
+            self.conn.execute(
+                """UPDATE memories
+                   SET type=?, scope=?, content=?, example=?, shared=?, source_ticket=?,
+                       confidence=?, supersedes=?, status='active', version=?,
+                       embedding=?, embedding_dim=?, status_changed_at=?
+                   WHERE id=?""",
+                (
+                    target_item["type"],
+                    target_item["scope"],
+                    target_item["content"],
+                    target_item.get("example", ""),
+                    int(target_item.get("shared") or 0),
+                    source_ticket,
+                    float(target_item.get("confidence") or 0.8),
+                    target_item.get("supersedes"),
+                    new_version,
+                    vec.tobytes(),
+                    int(vec.size),
+                    now,
+                    int(memory_id),
+                ),
+            )
+            self.conn.commit()
+        return {
+            "rolled_back": True,
+            "memory_id": int(memory_id),
+            "restored_from_version": int(target_item["version"]),
+            "new_version": new_version,
+            "note": note,
+        }
+
     # ------------------------------------------------------------- 写入
     def add_candidates(self, candidates: list[dict], agent_id: str) -> dict:
         """批量写入提炼候选。整批要么全部生效，要么全部回滚。
@@ -198,6 +420,8 @@ class MemoryStore:
         if kill:
             placeholders = ",".join("?" * len(kill))
             now = datetime.now().isoformat(timespec="seconds")
+            for mid in kill:
+                self._snapshot_memory(int(mid), "before_exclusive_deprecate", actor_id=agent_id or "system")
             self._execute(
                 f"UPDATE memories SET status='deprecated', status_changed_at=? WHERE id IN ({placeholders})",
                 [now, *kill],
@@ -262,6 +486,7 @@ class MemoryStore:
         content 变了必须同步重算 embedding，否则检索仍用旧内容的向量，
         越更新越检索不准。
         """
+        self._snapshot_memory(int(existing["id"]), "before_update", actor_id=str(cand.get("agent_id") or "system"))
         new_conf = max(float(existing.get("confidence", 0.8)), float(cand.get("confidence", 0.8)))
         vec = self.embedder.embed_one(cand.get("content", ""))
         self._execute(
@@ -299,6 +524,77 @@ class MemoryStore:
                 (delta, mid),
             )
         self._commit()
+
+    # ------------------------------------------------------------- 拒用/负反馈
+    def reject_memory_use(
+        self,
+        memory_id: int,
+        agent_id: str,
+        intent: str = "",
+        customer_msg: str = "",
+        reason: str = "",
+    ) -> dict:
+        """记录“本次不该用这条记忆”的客服反馈，并影响后续同意图检索。"""
+        mid = int(memory_id)
+        row = self._execute(
+            "SELECT id, agent_id, shared, confidence FROM memories WHERE id=? AND status='active'",
+            (mid,),
+        ).fetchone()
+        if not row:
+            return {"rejected": False, "reason": "not_found"}
+        now = datetime.now().isoformat(timespec="seconds")
+        with self._lock:
+            self.conn.execute(
+                """INSERT INTO memory_refusals(memory_id, agent_id, intent, customer_msg, reason, created_at)
+                   VALUES (?,?,?,?,?,?)""",
+                (mid, agent_id, intent, customer_msg, reason, now),
+            )
+            confidence_delta = 0.0
+            if row["agent_id"] == agent_id or not bool(row["shared"]):
+                confidence_delta = -0.08
+                self.conn.execute(
+                    "UPDATE memories SET confidence=MAX(0.5,MIN(1.0,confidence+?)) WHERE id=?",
+                    (confidence_delta, mid),
+                )
+            self.conn.commit()
+        count = self.refusal_count(mid, agent_id, intent=intent)
+        return {
+            "rejected": True,
+            "memory_id": mid,
+            "refusal_count": count,
+            "confidence_delta": confidence_delta,
+            "effect": "已记录拒用信号，后续同类场景会降低这条记忆的召回优先级",
+        }
+
+    def refusal_count(self, memory_id: int, agent_id: str, intent: str = "") -> int:
+        where = "memory_id=? AND agent_id=?"
+        args: list = [int(memory_id), agent_id]
+        if intent:
+            where += " AND intent=?"
+            args.append(intent)
+        row = self._execute(f"SELECT COUNT(*) AS n FROM memory_refusals WHERE {where}", args).fetchone()
+        return int(row["n"] if row else 0)
+
+    def refusal_stats(self, agent_id: str | None = None) -> dict:
+        sql = "SELECT intent, COUNT(*) AS n FROM memory_refusals"
+        args: list = []
+        if agent_id:
+            sql += " WHERE agent_id=?"
+            args.append(agent_id)
+        sql += " GROUP BY intent"
+        rows = self._execute(sql, args).fetchall()
+        by_intent = {r["intent"] or "general": int(r["n"]) for r in rows}
+        return {"total": sum(by_intent.values()), "by_intent": by_intent}
+
+    def _refusal_counts(self, agent_id: str, intent: str = "") -> dict[int, int]:
+        sql = "SELECT memory_id, COUNT(*) AS n FROM memory_refusals WHERE agent_id=?"
+        args: list = [agent_id]
+        if intent:
+            sql += " AND intent=?"
+            args.append(intent)
+        sql += " GROUP BY memory_id"
+        rows = self._execute(sql, args).fetchall()
+        return {int(r["memory_id"]): int(r["n"]) for r in rows}
 
     # ------------------------------------------------------------- 顾客评分
     def apply_rating(self, rating: int, agent_id: str, applied_ids: list[int] | None = None,
@@ -392,6 +688,7 @@ class MemoryStore:
     def delete(self, mid: int) -> None:
         """软删除：标记 deprecated，保留历史记录。"""
         now = datetime.now().isoformat(timespec="seconds")
+        self._snapshot_memory(int(mid), "before_delete")
         self._execute("UPDATE memories SET status='deprecated', status_changed_at=? WHERE id=?", (now, mid))
         self._commit()
 
@@ -402,11 +699,60 @@ class MemoryStore:
             return
         placeholders = ",".join("?" * len(ids))
         now = datetime.now().isoformat(timespec="seconds")
+        for mid in ids:
+            self._snapshot_memory(int(mid), "before_deprecate")
         self._execute(
             f"UPDATE memories SET status='deprecated', status_changed_at=? WHERE id IN ({placeholders})",
             [now, *ids],
         )
         self._commit()
+
+    def restore_memory(self, mid: int, actor_id: str = "admin", note: str = "") -> dict:
+        """把待淘汰/已废弃记忆恢复为 active，并保留恢复前快照。"""
+        row = self._execute("SELECT * FROM memories WHERE id=?", (int(mid),)).fetchone()
+        if not row:
+            return {"restored": False, "reason": "not_found"}
+        item = dict(row)
+        if item.get("status") == "active":
+            return {"restored": False, "reason": "already_active"}
+        now = datetime.now().isoformat(timespec="seconds")
+        confidence = max(float(item.get("confidence") or 0.0), self.MIN_CONFIDENCE)
+        with self._lock:
+            self._snapshot_memory(int(mid), "before_restore", actor_id=actor_id)
+            self.conn.execute(
+                "UPDATE memories SET status='active', confidence=?, status_changed_at=? WHERE id=?",
+                (confidence, now, int(mid)),
+            )
+            self.conn.commit()
+        return {
+            "restored": True,
+            "memory_id": int(mid),
+            "previous_status": item.get("status") or "active",
+            "note": note,
+        }
+
+    def deprecate_memory(self, mid: int, actor_id: str = "admin", note: str = "") -> dict:
+        """人工废弃一条记忆，用于处理生命周期待确认项。"""
+        row = self._execute("SELECT * FROM memories WHERE id=?", (int(mid),)).fetchone()
+        if not row:
+            return {"deprecated": False, "reason": "not_found"}
+        item = dict(row)
+        if item.get("status") == "deprecated":
+            return {"deprecated": False, "reason": "already_deprecated"}
+        now = datetime.now().isoformat(timespec="seconds")
+        with self._lock:
+            self._snapshot_memory(int(mid), "before_manual_deprecate", actor_id=actor_id)
+            self.conn.execute(
+                "UPDATE memories SET status='deprecated', status_changed_at=? WHERE id=?",
+                (now, int(mid)),
+            )
+            self.conn.commit()
+        return {
+            "deprecated": True,
+            "memory_id": int(mid),
+            "previous_status": item.get("status") or "active",
+            "note": note,
+        }
 
     # ------------------------------------------------------------- 遗忘策略
     def run_forgetting_policy(
@@ -450,6 +796,7 @@ class MemoryStore:
                 if status == "pending":
                     changed_at = self._parse_time(item.get("status_changed_at")) or ref_time
                     if changed_at <= pending_cutoff:
+                        self._snapshot_memory(int(item["id"]), "before_forgetting_deprecate")
                         self.conn.execute(
                             "UPDATE memories SET status='deprecated', status_changed_at=? WHERE id=?",
                             (now, int(item["id"])),
@@ -462,6 +809,7 @@ class MemoryStore:
 
                 hit_count = int(item.get("hit_count") or 0)
                 if hit_count == 0:
+                    self._snapshot_memory(int(item["id"]), "before_forgetting_pending")
                     self.conn.execute(
                         "UPDATE memories SET status='pending', status_changed_at=? WHERE id=?",
                         (now, int(item["id"])),
@@ -474,6 +822,7 @@ class MemoryStore:
                     current = float(item.get("confidence") or 0.0)
                     new_conf = max(min_conf, current - float(confidence_decay))
                     if new_conf < current:
+                        self._snapshot_memory(int(item["id"]), "before_forgetting_decay")
                         self.conn.execute(
                             "UPDATE memories SET confidence=?, status_changed_at=? WHERE id=?",
                             (new_conf, now, int(item["id"])),
@@ -498,6 +847,60 @@ class MemoryStore:
             or datetime.min
         )
 
+    @staticmethod
+    def _score_parts(
+        sim: float,
+        scope_score: float,
+        kw: float,
+        conf: float,
+        usage: float,
+        refusal_penalty: float,
+    ) -> dict:
+        return {
+            "semantic": round(0.40 * sim, 4),
+            "scope": round(0.20 * scope_score, 4),
+            "keyword": round(0.10 * kw, 4),
+            "confidence": round(0.20 * conf, 4),
+            "usage": round(0.10 * usage, 4),
+            "refusal_penalty": round(refusal_penalty, 4),
+        }
+
+    @staticmethod
+    def _retrieval_reason(
+        item: dict,
+        sim: float,
+        scope_score: float,
+        kw: float,
+        conf: float,
+        usage: float,
+        refusal_count: int,
+        refusal_penalty: float,
+    ) -> str:
+        """把检索打分信号转成人能读懂的召回解释。"""
+        reasons: list[str] = []
+        if item.get("type") == "taboo":
+            reasons.append("安全禁忌词强制注入")
+        if scope_score >= 0.95:
+            reasons.append("意图/范围匹配")
+        elif scope_score >= 0.75:
+            reasons.append("通用口径相关")
+        elif scope_score > 0:
+            reasons.append("范围弱相关")
+        if kw >= 0.18:
+            reasons.append(f"关键词重合 {kw:.2f}")
+        if sim >= 0.40:
+            reasons.append(f"语义相似 {sim:.2f}")
+        if conf >= 0.80:
+            reasons.append(f"高置信度 {conf:.2f}")
+        elif conf > 0:
+            reasons.append(f"置信度 {conf:.2f}")
+        if usage > 0.5:
+            reasons.append("历史使用较多")
+        reasons.append("团队共享" if item.get("shared") else "个人记忆")
+        if refusal_count:
+            reasons.append(f"本意图已拒用 {refusal_count} 次，降权 {refusal_penalty:.2f}")
+        return "；".join(reasons)
+
     # ------------------------------------------------------------- 检索
     MIN_CONFIDENCE = 0.55
 
@@ -513,6 +916,7 @@ class MemoryStore:
         if not rows:
             return []
         qvec = self.embedder.embed_one(query)
+        refusal_counts = self._refusal_counts(agent_id, intent=intent)
         scored: list[dict] = []
         for row in rows:
             sim = self._embed_sim(row, qvec)
@@ -520,11 +924,18 @@ class MemoryStore:
             kw = self._keyword_overlap(query, row["content"])
             conf = float(row.get("confidence") or 0.0)
             usage = min(1.0, (row.get("hit_count") or 0) / 5.0) * 0.5 + 0.5
-            score = 0.40 * sim + 0.20 * scope_score + 0.10 * kw + 0.20 * conf + 0.10 * usage
+            refusal_count = refusal_counts.get(int(row["id"]), 0)
+            refusal_penalty = min(0.45, refusal_count * 0.18)
+            score = 0.40 * sim + 0.20 * scope_score + 0.10 * kw + 0.20 * conf + 0.10 * usage - refusal_penalty
             item = dict(row)
             item.pop("embedding", None)
             item.pop("embedding_dim", None)
             item["_score"] = round(score, 4)
+            item["_refusal_count"] = refusal_count
+            item["_score_parts"] = self._score_parts(sim, scope_score, kw, conf, usage, refusal_penalty)
+            item["_reason"] = self._retrieval_reason(
+                item, sim, scope_score, kw, conf, usage, refusal_count, refusal_penalty
+            )
             scored.append(item)
         scored.sort(key=lambda r: r["_score"], reverse=True)
         taboo = [r for r in scored if r["type"] == "taboo"]
@@ -674,12 +1085,44 @@ class MemoryStore:
         return {"candidates": [], "supersedes": []}
 
     # ------------------------------------------------------------- 展示
+    def list_by_status(self, agent_id: str, status: str = "active", limit: int = 100) -> list[dict]:
+        rows = self._execute(
+            """SELECT id, type, scope, content, confidence, version, hit_count, shared, status,
+                      last_used_at, status_changed_at, created_at
+               FROM memories
+               WHERE status=? AND (agent_id=? OR shared=1)
+               ORDER BY COALESCE(status_changed_at, created_at, '') DESC, id DESC
+               LIMIT ?""",
+            (status, agent_id, int(limit)),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
     def list_active(self, agent_id: str) -> list[dict]:
         rows = self._execute(
-            "SELECT id, type, scope, content, confidence, version, hit_count, shared FROM memories WHERE status='active' AND (agent_id=? OR shared=1) ORDER BY id",
+            """SELECT id, type, scope, content, confidence, version, hit_count, shared
+               FROM memories
+               WHERE status='active' AND (agent_id=? OR shared=1)
+               ORDER BY id""",
             (agent_id,),
         ).fetchall()
         return [dict(r) for r in rows]
+
+    def lifecycle_stats(self, agent_id: str) -> dict:
+        rows = self._execute(
+            """SELECT status, COUNT(*) AS n
+               FROM memories
+               WHERE agent_id=? OR shared=1
+               GROUP BY status""",
+            (agent_id,),
+        ).fetchall()
+        by_status = {r["status"] or "active": int(r["n"]) for r in rows}
+        return {
+            "active": by_status.get("active", 0),
+            "pending": by_status.get("pending", 0),
+            "deprecated": by_status.get("deprecated", 0),
+            "total": sum(by_status.values()),
+            "by_status": by_status,
+        }
 
     def stats(self, agent_id: str) -> dict:
         rows = self.list_active(agent_id)

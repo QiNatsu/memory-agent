@@ -177,6 +177,13 @@ TYPE_META = {
     "fact": ("事实", "#10b981"),
 }
 
+POLICY_LABELS = {
+    "shipping": "发货政策",
+    "refund": "退款政策",
+    "exchange": "换货政策",
+    "after_sales": "售后政策",
+}
+
 
 # 内联 SVG 图标（Lucide 线性风格，统一 1.75 笔画 / 15px）。
 # 不用 emoji：跨平台字体渲染不一致，且无法跟随主题色。
@@ -348,6 +355,9 @@ def memory_row(m: dict, score: float | None = None, show_id: bool = False) -> st
     if m.get("hit_count") is not None:
         meta.append(f'<span>命中 {int(m["hit_count"])}</span>')
     meta.append(f"<span>{esc(owner)}</span>")
+    reason = ""
+    if m.get("_reason"):
+        reason = f'<div class="memory-meta"><span>召回原因：{esc(m["_reason"])}</span></div>'
     return (
         f'<div class="memory-row">'
         f'<span class="mdot" style="background:{tcolor}"></span>'
@@ -355,6 +365,7 @@ def memory_row(m: dict, score: float | None = None, show_id: bool = False) -> st
         f'<div class="memory-content">{badge(tlabel, tcolor)}&nbsp;{esc(m["content"])}</div>'
         f'<div class="confbar"><i class="{conf_cls.strip()}" style="width:{min(100, int(conf * 100))}%"></i></div>'
         f'<div class="memory-meta">{"".join(meta)}</div>'
+        f'{reason}'
         f"</div></div>"
     )
 
@@ -419,21 +430,142 @@ def render_rating(agent, agent_id: str) -> None:
         st.success(st.session_state.pop("rating_result"))
 
 
+def render_session_picker(agent, agent_id: str) -> str:
+    active = st.session_state.get("active_session_id", "")
+    if getattr(agent, "sessions", None) and hasattr(agent.sessions, "prune_empty_sessions"):
+        agent.sessions.prune_empty_sessions(agent_id, keep_session_id=active)
+    sessions = agent.sessions.list_sessions(agent_id) if getattr(agent, "sessions", None) else []
+    by_id = {s["session_id"]: s for s in sessions}
+    if active and active not in by_id:
+        active = ""
+    visible_sessions = [s for s in sessions if int(s.get("message_count") or 0) > 0 or s["session_id"] == active]
+    if not active and visible_sessions:
+        active = visible_sessions[0]["session_id"]
+    st.session_state["active_session_id"] = active
+    left, right = st.columns([4, 1])
+    with left:
+        options = [s["session_id"] for s in visible_sessions]
+        if options:
+            labels = {
+                s["session_id"]: f'{s.get("title") or "新会话"} · {s.get("updated_at", "")[5:16]} · {s.get("message_count", 0)} 条'
+                for s in visible_sessions
+            }
+            picked = st.selectbox(
+                "当前会话",
+                options,
+                index=options.index(active) if active in options else 0,
+                format_func=lambda sid: labels.get(sid, "新会话"),
+            )
+            st.session_state["active_session_id"] = picked
+        else:
+            st.selectbox("当前会话", ["未开始"], disabled=True)
+    with right:
+        st.write("")
+        make, delete = st.columns(2)
+        with make:
+            if st.button("新建会话", width='stretch'):
+                current = by_id.get(st.session_state.get("active_session_id", ""))
+                if current and int(current.get("message_count") or 0) == 0:
+                    st.toast("当前已经是空会话")
+                else:
+                    st.session_state["active_session_id"] = agent.sessions.create_session(agent_id)
+                st.session_state.pop("ticket", None)
+                st.session_state.pop("editing", None)
+                st.rerun()
+        with delete:
+            if st.button("删除会话", width='stretch', disabled=not bool(active)):
+                agent.sessions.delete_session(active)
+                st.session_state["active_session_id"] = ""
+                st.session_state.pop("ticket", None)
+                st.session_state.pop("editing", None)
+                st.rerun()
+    return st.session_state.get("active_session_id", "")
+
+
+def render_chat_history(agent, session_id: str) -> None:
+    messages = agent.sessions.list_messages(session_id) if session_id and getattr(agent, "sessions", None) else []
+    if not messages:
+        body = "<p style='color:#556274;margin:0;font-size:.85rem'>当前会话还没有消息。</p>"
+    else:
+        chunks = ['<div class="chat">']
+        for m in messages:
+            role = m.get("role")
+            content = esc(m.get("content", ""))
+            if role == "user":
+                chunks.append(
+                    f'<div class="msg-row customer"><div class="bubble c">{content}</div>'
+                    f'<div class="avatar">{icon("user", "#334155", 14)}</div></div>'
+                )
+            else:
+                chunks.append(
+                    f'<div class="msg-row"><div class="avatar a">{icon("headset", "#FFFFFF", 14)}</div>'
+                    f'<div class="bubble a">{content}</div></div>'
+                )
+        chunks.append("</div>")
+        body = "".join(chunks)
+    st.markdown(card(f'{icon("message", "#334155")}聊天记录', body), unsafe_allow_html=True)
+
+
+def render_memory_refusal(agent, agent_id: str, ticket, customer_msg: str) -> None:
+    if not ticket.memories:
+        return
+    options = {int(m["id"]): m["content"] for m in ticket.memories}
+    r1, r2, r3 = st.columns([3, 3, 1])
+    with r1:
+        mid = st.selectbox("本次不该用的记忆", list(options.keys()), format_func=lambda i: f"#{i} {options[i][:42]}")
+    with r2:
+        reason = st.text_input("拒用原因", placeholder="例如：场景不匹配 / 口径过期 / 语气不适合")
+    with r3:
+        st.write("")
+        st.write("")
+        if st.button("标记不该用", width='stretch'):
+            result = agent.reject_memory_use(
+                int(mid),
+                agent_id=agent_id,
+                intent=ticket.intent,
+                customer_msg=customer_msg,
+                reason=reason,
+            )
+            if result.get("rejected"):
+                st.session_state["refusal_result"] = result["effect"]
+            else:
+                st.session_state["refusal_result"] = "未能记录拒用信号：" + str(result.get("reason", "未知原因"))
+            st.rerun()
+    if st.session_state.get("refusal_result"):
+        st.info(st.session_state.pop("refusal_result"))
+
+
 def render_workbench(agent, agent_id: str) -> None:
     # 评分入口必须在提前 return 之前渲染
     render_rating(agent, agent_id)
+    session_id = render_session_picker(agent, agent_id)
 
-    pending_sample = st.session_state.pop("pending_sample", None)
-    if pending_sample:
-        st.session_state["ticket_msg"] = pending_sample
-        st.session_state["msg_input"] = pending_sample
+    pending_msg = st.session_state.pop("pending_customer_msg", None)
+    if pending_msg:
+        st.session_state["ticket_msg"] = pending_msg
+        st.session_state["msg_input"] = ""
         with st.spinner("生成中…"):
-            st.session_state["ticket"] = agent.run_ticket(pending_sample, agent_id=agent_id)
+            st.session_state["ticket"] = agent.run_message(pending_msg, agent_id=agent_id, session_id=session_id)
+        session_id = st.session_state["ticket"].session_id
+        st.session_state["active_session_id"] = session_id
 
     if "msg_input" not in st.session_state:
-        st.session_state["msg_input"] = st.session_state.get("ticket_msg", "")
+        st.session_state["msg_input"] = ""
     if st.session_state.pop("input_warning", False):
         st.warning("请先输入顾客消息（输入后按 Ctrl+Enter 提交）。")
+
+    render_chat_history(agent, session_id)
+
+    def queue_current_message() -> None:
+        text = st.session_state.get("msg_input", "")
+        if text.strip():
+            st.session_state["pending_customer_msg"] = text.strip()
+        else:
+            st.session_state["input_warning"] = True
+
+    def queue_sample(sample_text: str) -> None:
+        st.session_state["pending_customer_msg"] = sample_text
+        st.session_state["msg_input"] = ""
 
     col_msg, col_btn = st.columns([5, 1])
     with col_msg:
@@ -446,22 +578,11 @@ def render_workbench(agent, agent_id: str) -> None:
     with col_btn:
         st.write("")
         st.write("")
-        if st.button("生成草稿", type="primary", width='stretch'):
-            if msg.strip():
-                st.session_state["ticket_msg"] = msg
-                with st.spinner("生成中…"):
-                    st.session_state["ticket"] = agent.run_ticket(msg, agent_id=agent_id)
-                st.rerun()
-            else:
-                st.session_state["input_warning"] = True
-                st.session_state.pop("ticket", None)
-                st.rerun()
+        st.button("生成草稿", type="primary", width='stretch', on_click=queue_current_message)
 
     sample_cols = st.columns(len(SAMPLES) + 1)
     with sample_cols[0]:
         st.caption("示例场景")
-    def queue_sample(sample_text: str) -> None:
-        st.session_state["pending_sample"] = sample_text
 
     for col, (label, sample) in zip(sample_cols[1:], SAMPLES.items()):
         with col:
@@ -481,15 +602,14 @@ def render_workbench(agent, agent_id: str) -> None:
         return
 
     msg_text = st.session_state.get("ticket_msg", "")
-    chat_html = (
-        '<div class="chat">'
-        f'<div class="msg-row customer"><div class="bubble c">{esc(msg_text)}</div>'
-        f'<div class="avatar">{icon("user", "#334155", 14)}</div></div>'
-        f'<div class="msg-row"><div class="avatar a">{icon("headset", "#FFFFFF", 14)}</div>'
-        f'<div class="bubble a">{esc(ticket.draft)}</div></div>'
-        "</div>"
+    draft_body = (
+        f'<div class="bubble c" style="max-width:100%;margin-bottom:8px">{esc(msg_text)}</div>'
+        f'<div class="bubble a" style="max-width:100%">{esc(ticket.draft)}</div>'
     )
-    st.markdown(card(f'{icon("message", "#334155")}对话', chat_html), unsafe_allow_html=True)
+    st.markdown(
+        card(f'{icon("message", "#334155")}本轮草稿', draft_body),
+        unsafe_allow_html=True,
+    )
 
     _, intent_color = INTENT_META.get(ticket.intent, INTENT_META["general"])
     tok_note = "网关实测" if ticket.token_source == "api" else "字符估算"
@@ -508,9 +628,22 @@ def render_workbench(agent, agent_id: str) -> None:
 
     ctx = ticket.context
     order = ctx.get("order")
+    ctx_labels = []
     if order:
-        product = ctx.get("product", {})
-        st.caption(f"工具上下文：订单 {order['order_id']}（{order['status']}，¥{order['amount']}） · 商品 {product.get('name', '-')}")
+        ctx_labels.append(f"订单 {order['order_id']}（{order['status']}，¥{order['amount']}）")
+    if ctx.get("logistics"):
+        ctx_labels.append("物流轨迹")
+    product = ctx.get("product") or {}
+    if product:
+        ctx_labels.append(f"商品 {product.get('name', '-')}")
+    policy = ctx.get("policy") or {}
+    for key, label in POLICY_LABELS.items():
+        if policy.get(key):
+            ctx_labels.append(label)
+    if ctx.get("customer"):
+        ctx_labels.append("顾客历史")
+    if ctx_labels:
+        st.caption("工具上下文：" + " · ".join(ctx_labels))
 
     if ticket.memories:
         memory_html = "".join(memory_row(m, score=m.get("_score")) for m in ticket.memories)
@@ -520,6 +653,7 @@ def render_workbench(agent, agent_id: str) -> None:
         card(f'{icon("brain", "#334155")}本次参考记忆 · {len(ticket.memories)}', memory_html),
         unsafe_allow_html=True,
     )
+    render_memory_refusal(agent, agent_id, ticket, msg_text)
 
     v = ticket.verify
     verifier = "模型校验" if v.get("verifier") == "llm" else "规则校验"
@@ -591,11 +725,13 @@ def render_workbench(agent, agent_id: str) -> None:
                     edited,
                     agent_id=agent_id,
                     source_ticket="workbench",
+                    require_review=True,
                 )
                 written = fb["written"]
                 new = written["inserted"] + written["updated"] + written.get("forked", [])
+                pending = written.get("pending", [])
                 if fb["candidates"]:
-                    st.toast(f"已沉淀/更新 {len(new)} 条记忆")
+                    st.toast(f"已提交 {len(pending)} 条候选记忆，等待管理员审核")
                 else:
                     st.warning("未提炼到新记忆：请确认你真的修改了草稿；在线模式请检查网络与模型是否可用。")
                 st.session_state["pending_feedback"] = {
@@ -613,10 +749,181 @@ def render_workbench(agent, agent_id: str) -> None:
                 st.warning("回复未变化或为空，未触发记忆提炼。")
 
 
+def candidate_row(c: dict) -> str:
+    return memory_row(c, show_id=True)
+
+
+def render_candidate_review(agent, agent_id: str) -> None:
+    if not hasattr(agent.memory, "list_candidates") or not hasattr(agent.memory, "list_memory_versions"):
+        try:
+            agent.memory.close()
+        except Exception:
+            pass
+        st.cache_resource.clear()
+        st.info("检测到旧版缓存，已刷新记忆模块。")
+        st.rerun()
+    pending = agent.memory.list_candidates("pending", limit=50)
+    title = f'{icon("shield", "#334155")}候选记忆审核 · {len(pending)}'
+    if not pending:
+        st.markdown(
+            card(title, "<p style='color:#556274;margin:0;font-size:.85rem'>暂无待审核候选。</p>"),
+            unsafe_allow_html=True,
+        )
+        return
+    st.markdown(card(title, "".join(candidate_row(c) for c in pending[:8])), unsafe_allow_html=True)
+    ids = {c["id"]: c for c in pending}
+    c1, c2, c3 = st.columns([3, 2, 2])
+    with c1:
+        cid = st.selectbox("选择候选", list(ids.keys()), format_func=lambda i: f"#{i} {ids[i]['content'][:42]}")
+    with c2:
+        note = st.text_input("审核备注", placeholder="可选")
+    with c3:
+        st.write("")
+        st.write("")
+        approve, reject = st.columns(2)
+        with approve:
+            if st.button("通过", type="primary", width='stretch'):
+                result = agent.memory.approve_candidate(int(cid), reviewer_id=agent_id, note=note)
+                if result.get("approved"):
+                    st.toast(f"已通过候选 #{cid}")
+                else:
+                    st.warning(f"候选 #{cid} 未通过处理：{result.get('reason', '未知原因')}")
+                st.rerun()
+        with reject:
+            if st.button("驳回", width='stretch'):
+                result = agent.memory.reject_candidate(int(cid), reviewer_id=agent_id, note=note)
+                if result.get("rejected"):
+                    st.toast(f"已驳回候选 #{cid}")
+                else:
+                    st.warning(f"候选 #{cid} 未通过处理：{result.get('reason', '未知原因')}")
+                st.rerun()
+
+
+def render_version_history(agent, agent_id: str, rows: list[dict]) -> None:
+    ids = {r["id"]: r["content"] for r in rows}
+    if not ids:
+        return
+    h1, h2 = st.columns([3, 1])
+    with h1:
+        mid = st.selectbox("查看版本历史", list(ids.keys()), format_func=lambda i: f"#{i} {ids[i][:40]}")
+    history = agent.memory.list_memory_versions(int(mid))
+    body = (
+        "".join(memory_row(h, show_id=True) for h in history[:8])
+        if history
+        else "<p style='color:#556274;margin:0;font-size:.85rem'>暂无历史版本。记忆被更新、删除或回滚前会自动保存快照。</p>"
+    )
+    st.markdown(
+        card(f'{icon("refresh", "#334155")}版本历史 · {len(history)}', body),
+        unsafe_allow_html=True,
+    )
+    if not history:
+        return
+    versions = {h["id"]: h for h in history}
+    r1, r2, r3 = st.columns([3, 2, 1])
+    with r1:
+        hid = st.selectbox(
+            "选择回滚版本",
+            list(versions.keys()),
+            format_func=lambda i: f'历史 #{i} · v{versions[i]["version"]} · {versions[i]["content"][:32]}',
+        )
+    with r2:
+        note = st.text_input("回滚备注", placeholder="可选")
+    with r3:
+        st.write("")
+        st.write("")
+        if st.button("回滚", width='stretch', type="primary"):
+            result = agent.memory.rollback_memory(int(mid), int(hid), actor_id=agent_id, note=note)
+            if result.get("rolled_back"):
+                st.toast(f'已回滚为 v{result["new_version"]}')
+            else:
+                st.warning("回滚失败：" + str(result.get("reason", "未知原因")))
+            st.rerun()
+
+
+def render_lifecycle_management(agent, agent_id: str) -> None:
+    st.markdown(
+        f'<div class="card-title">{icon("refresh", "#334155")}记忆生命周期</div>',
+        unsafe_allow_html=True,
+    )
+    required = ("run_forgetting_policy", "lifecycle_stats", "list_by_status", "restore_memory", "deprecate_memory")
+    if not all(hasattr(agent.memory, name) for name in required):
+        try:
+            agent.memory.close()
+        except Exception:
+            pass
+        st.cache_resource.clear()
+        st.info("检测到旧版缓存，已刷新记忆模块。")
+        st.rerun()
+
+    lifecycle = agent.memory.lifecycle_stats(agent_id)
+    l1, l2, l3, l4 = st.columns(4)
+    l1.metric("正式记忆", lifecycle["active"])
+    l2.metric("待淘汰", lifecycle["pending"])
+    l3.metric("已废弃", lifecycle["deprecated"])
+    l4.metric("总记录", lifecycle["total"])
+
+    m1, m2 = st.columns([1, 3])
+    with m1:
+        if st.button("执行遗忘检查", width='stretch', help="30 天未使用且 0 命中的记忆进入待淘汰；待淘汰超过 7 天后废弃。"):
+            st.session_state["forgetting_result"] = agent.memory.run_forgetting_policy()
+            st.rerun()
+    result = st.session_state.pop("forgetting_result", None)
+    if result:
+        st.success(
+            "遗忘检查完成：扫描 {scanned} 条，进入待淘汰 {pending} 条，废弃 {deprecated} 条，"
+            "降权 {decayed} 条，跳过禁忌词 {skipped_taboo} 条。".format(**result)
+        )
+
+    pending = agent.memory.list_by_status(agent_id, "pending", limit=50)
+    if pending:
+        body = "".join(memory_row(r, show_id=True) for r in pending[:8])
+        st.markdown(
+            card(f'{icon("clock", "#334155")}待淘汰记忆 · {len(pending)}', body),
+            unsafe_allow_html=True,
+        )
+        ids = {r["id"]: r for r in pending}
+        c1, c2, c3 = st.columns([3, 2, 2])
+        with c1:
+            mid = st.selectbox("选择待处理记忆", list(ids.keys()), format_func=lambda i: f"#{i} {ids[i]['content'][:42]}")
+        with c2:
+            note = st.text_input("处理备注", placeholder="可选")
+        with c3:
+            st.write("")
+            st.write("")
+            restore, deprecate = st.columns(2)
+            with restore:
+                if st.button("恢复", type="primary", width='stretch'):
+                    outcome = agent.memory.restore_memory(int(mid), actor_id=agent_id, note=note)
+                    if outcome.get("restored"):
+                        st.toast(f"已恢复记忆 #{mid}")
+                    else:
+                        st.warning("恢复失败：" + str(outcome.get("reason", "未知原因")))
+                    st.rerun()
+            with deprecate:
+                if st.button("废弃", width='stretch'):
+                    outcome = agent.memory.deprecate_memory(int(mid), actor_id=agent_id, note=note)
+                    if outcome.get("deprecated"):
+                        st.toast(f"已废弃记忆 #{mid}")
+                    else:
+                        st.warning("废弃失败：" + str(outcome.get("reason", "未知原因")))
+                    st.rerun()
+    else:
+        st.caption("暂无待淘汰记忆。执行遗忘检查后，长期未使用且无命中的记忆会进入这里等待确认。")
+
+    deprecated = agent.memory.list_by_status(agent_id, "deprecated", limit=8)
+    if deprecated:
+        with st.expander(f"查看最近废弃记忆 · {len(deprecated)}"):
+            st.markdown(
+                '<div class="card">' + "".join(memory_row(r, show_id=True) for r in deprecated) + "</div>",
+                unsafe_allow_html=True,
+            )
+
+
 def render_memory_library(agent, agent_id: str) -> None:
+    render_candidate_review(agent, agent_id)
     rows = agent.memory.list_active(agent_id)
     if not rows:
-        st.info("暂无记忆。在「客服工作台」编辑并采纳草稿后，记忆会沉淀在这里。")
+        st.info("暂无正式记忆。候选记忆通过审核后会沉淀在这里。")
         return
 
     # 筛选：数据密集型界面应提供过滤（skill 反模式：dense + no filtering）
@@ -665,6 +972,7 @@ def render_memory_library(agent, agent_id: str) -> None:
             agent.memory.delete(int(mid))
             st.toast(f"记忆 #{mid} 已标记为废弃")
             st.rerun()
+    render_version_history(agent, agent_id, view)
 
 
 def render_dashboard(agent, agent_id: str) -> None:
@@ -696,7 +1004,7 @@ def render_dashboard(agent, agent_id: str) -> None:
             unsafe_allow_html=True,
         )
         c1, c2, c3, c4 = st.columns(4)
-        c1.metric("R3-R5 人工介入率", as_pct("intervention_rate_r3_5"))
+        c1.metric("复用窗口介入率", as_pct("intervention_rate_r3_5"))
         c2.metric("口径一致性", as_pct("policy_consistency"))
         c3.metric("记忆准确使用率", as_pct("memory_accuracy"))
         c4.metric("额外 token/工单", as_num("extra_token_per_ticket"),
@@ -710,6 +1018,10 @@ def render_dashboard(agent, agent_id: str) -> None:
         base_rate = report.get("baseline_intervention_rate")
         c8.metric("对照组介入率", "—" if base_rate is None else f"{base_rate * 100:.0f}%")
         st.caption(
+            f"案例集：{report.get('case_set', 'legacy')}　·　"
+            f"覆盖：{m.get('case_count', 0)} 个案例 / {m.get('turn_count', 0)} 轮 / "
+            f"{len(m.get('intent_coverage') or [])} 类意图　·　"
+            f"多轮案例：{m.get('multi_turn_case_count', 0)} 个　·　"
             f"token 来源：{'网关真实 usage' if m.get('token_source') == 'api' else '字符数估算'}"
             f"　·　「—」表示该指标本次不适用，不是 0 也不是满分"
         )
@@ -719,6 +1031,8 @@ def render_dashboard(agent, agent_id: str) -> None:
                 [
                     {
                         "轮次": r["round"],
+                        "案例": r.get("case", r["round"]),
+                        "场景": r.get("scenario", ""),
                         "意图": r["intent"],
                         "注入记忆": r["memories_injected"],
                         "应用": r["applied"],
@@ -746,16 +1060,18 @@ def render_dashboard(agent, agent_id: str) -> None:
         st.info("还没有评测数据。先运行 `python scripts/evaluate.py` 生成 data/eval_report.json。")
 
     fb = agent.memory.feedback_stats(agent_id)
+    refusals = agent.memory.refusal_stats(agent_id)
     confs = [m["confidence"] for m in agent.memory.list_active(agent_id)]
     avg_conf = round(sum(confs) / len(confs), 2) if confs else 0.0
     st.markdown(
         f'<div class="card-title">{icon("star", "#334155")}顾客反馈</div>',
         unsafe_allow_html=True,
     )
-    f1, f2, f3 = st.columns(3)
+    f1, f2, f3, f4 = st.columns(4)
     f1.metric("平均评分", f"{fb['avg_rating']} / 5" if fb["total"] else "—")
     f2.metric("评价次数", fb["total"])
-    f3.metric("记忆平均置信度", f"{avg_conf:.2f}" if confs else "—")
+    f3.metric("拒用次数", refusals["total"])
+    f4.metric("记忆平均置信度", f"{avg_conf:.2f}" if confs else "—")
     if fb["distribution"]:
         dist_df = pd.DataFrame(
             {"评分": list(fb["distribution"].keys()), "次数": list(fb["distribution"].values())}
@@ -766,39 +1082,7 @@ def render_dashboard(agent, agent_id: str) -> None:
     if fb["by_intent"]:
         st.caption("分场景平均评分：" + "、".join(f"{k} {v['avg']} 分（{v['count']} 次）" for k, v in fb["by_intent"].items()))
 
-    st.markdown(
-        f'<div class="card-title">{icon("refresh", "#334155")}记忆维护</div>',
-        unsafe_allow_html=True,
-    )
-    m1, m2 = st.columns([1, 3])
-    with m1:
-        if st.button("执行遗忘检查", width='stretch', help="30 天未使用且 0 命中的记忆进入待淘汰；待淘汰超过 7 天后废弃。"):
-            if not hasattr(agent.memory, "run_forgetting_policy"):
-                try:
-                    agent.memory.close()
-                except Exception:
-                    pass
-                st.cache_resource.clear()
-                st.session_state["forgetting_result"] = {
-                    "reloaded": True,
-                    "scanned": 0,
-                    "pending": 0,
-                    "deprecated": 0,
-                    "decayed": 0,
-                    "skipped_taboo": 0,
-                }
-                st.rerun()
-            st.session_state["forgetting_result"] = agent.memory.run_forgetting_policy()
-            st.rerun()
-    result = st.session_state.pop("forgetting_result", None)
-    if result:
-        if result.get("reloaded"):
-            st.info("检测到旧版缓存，已刷新记忆模块。请再点击一次「执行遗忘检查」。")
-        else:
-            st.success(
-                "遗忘检查完成：扫描 {scanned} 条，进入待淘汰 {pending} 条，废弃 {deprecated} 条，"
-                "降权 {decayed} 条，跳过禁忌词 {skipped_taboo} 条。".format(**result)
-            )
+    render_lifecycle_management(agent, agent_id)
 
     st.markdown("**实时记忆库**")
     stats = agent.memory.stats(agent_id)

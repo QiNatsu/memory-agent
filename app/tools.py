@@ -7,6 +7,18 @@ import re
 from pathlib import Path
 
 
+ORDER_RE = re.compile(r"(ORD-\d+)")
+
+POLICY_TYPES_BY_INTENT = {
+    "logistics": ("shipping",),
+    "refund": ("refund", "exchange"),
+    "complaint": ("after_sales", "refund", "exchange"),
+    "product": (),
+    "price": (),
+    "general": (),
+}
+
+
 def classify_intent(text: str) -> str:
     t = text or ""
     if any(k in t for k in ("投诉", "太差", "生气", "怎么回事", "差评", "欺诈", "诈骗", "货不对板", "假货", "骗人", "不符", "不一样")):
@@ -15,11 +27,20 @@ def classify_intent(text: str) -> str:
         return "refund"
     if any(k in t for k in ("快递", "物流", "发货", "到哪", "多久", "什么时候到", "运单")):
         return "logistics"
+    if re.search(r"\bP\d+\b", t) or any(k in t for k in ("有货", "颜色", "库存", "规格", "尺寸", "型号")):
+        return "product"
     if any(k in t for k in ("优惠", "便宜", "打折", "优惠券", "价格", "降价")):
         return "price"
-    if any(k in t for k in ("有货", "颜色", "库存", "规格", "尺寸", "型号")):
-        return "product"
     return "general"
+
+
+def extract_order_id(text: str | None) -> str:
+    match = ORDER_RE.search(text or "")
+    return match.group(1) if match else ""
+
+
+def policy_types_for_intent(intent: str) -> tuple[str, ...]:
+    return POLICY_TYPES_BY_INTENT.get(intent, ())
 
 
 DEFAULT_DATA = {
@@ -159,22 +180,39 @@ class ToolRegistry:
     # ------------------------------------------------------------- 上下文
     def fetch_context(self, text: str, order_id: str | None = None, intent: str = "") -> dict:
         if not order_id:
-            m = re.search(r"(ORD-\d+)", text or "")
-            order_id = m.group(1) if m else None
-        ctx = {"intent": intent, "order": None, "logistics": None, "product": None, "policy": None, "customer": None}
+            order_id = extract_order_id(text) or None
+        ctx = {
+            "intent": intent,
+            "order": None,
+            "logistics": None,
+            "product": None,
+            "policy": {},
+            "customer": None,
+            "tool_calls": [],
+        }
         order = self.get_order(order_id)
         if order:
+            ctx["tool_calls"].append("get_order")
             ctx["order"] = order
-            ctx["logistics"] = order.get("logistics", [])
+            if intent in ("logistics", "complaint", "general"):
+                ctx["tool_calls"].append("get_logistics")
+                ctx["logistics"] = order.get("logistics", [])
             ctx["product"] = self.get_product(order.get("product_id"))
-            ctx["customer"] = self.search_customer_history(order.get("customer_id"))
+            if ctx["product"]:
+                ctx["tool_calls"].append("get_product")
+            if intent in ("complaint", "refund"):
+                ctx["customer"] = self.search_customer_history(order.get("customer_id"))
+                if ctx["customer"]:
+                    ctx["tool_calls"].append("search_customer_history")
         elif intent == "product":
             m = re.search(r"(P\d+)", text or "")
             if m:
                 ctx["product"] = self.get_product(m.group(1))
-        ctx["policy"] = {
-            "shipping": self.check_policy("shipping"),
-            "refund": self.check_policy("refund"),
-            "after_sales": self.check_policy("after_sales"),
-        }
+                if ctx["product"]:
+                    ctx["tool_calls"].append("get_product")
+        for policy_type in policy_types_for_intent(intent):
+            policy = self.check_policy(policy_type)
+            if policy:
+                ctx["policy"][policy_type] = policy
+                ctx["tool_calls"].append(f"check_policy:{policy_type}")
         return ctx
