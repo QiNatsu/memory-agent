@@ -13,6 +13,7 @@ from .config import Settings
 from .db import connect, init_db
 from .embeddings import Embedder
 from .llm import LLMClient, LLMError
+from .privacy import redact_candidate
 from .textutil import cosine, normalize
 
 EXTRACT_PROMPT = """你是客服个性化偏好提炼器。根据「顾客咨询 + Agent 草稿 + 客服最终回复 + 现有记忆」提炼新的或需要更新的偏好。
@@ -104,11 +105,16 @@ class MemoryStore:
         """把提炼结果放入候选池，等待管理员审核后再进入正式记忆库。"""
         pending: list[int] = []
         skipped: list[dict] = []
+        redactions: list[dict] = []
         now = datetime.now().isoformat(timespec="seconds")
         supersedes_text = ",".join(str(int(i)) for i in (supersedes or []) if i)
         with self._lock:
             for raw in candidates or []:
                 cand = normalize_candidate(raw)
+                cand, privacy_hits = redact_candidate(cand)
+                if privacy_hits:
+                    cand["privacy_hits"] = privacy_hits
+                    redactions.append({"content": cand.get("content", ""), "hits": privacy_hits})
                 content = str(cand.get("content", "")).strip()
                 if not content:
                     skipped.append({"candidate": raw, "reason": "empty_content"})
@@ -116,8 +122,8 @@ class MemoryStore:
                 cur = self.conn.execute(
                     """INSERT INTO memory_candidates
                        (type, scope, content, example, agent_id, shared, source_ticket, confidence,
-                        supersedes_ids, status, created_at)
-                       VALUES (?,?,?,?,?,?,?,?,?,'pending',?)""",
+                        supersedes_ids, status, privacy_hits, created_at)
+                       VALUES (?,?,?,?,?,?,?,?,?,'pending',?,?)""",
                     (
                         cand["type"],
                         cand["scope"],
@@ -128,12 +134,13 @@ class MemoryStore:
                         cand.get("source_ticket") or source_ticket,
                         float(cand.get("confidence", 0.8)),
                         supersedes_text,
+                        self._privacy_hits_text(privacy_hits),
                         now,
                     ),
                 )
                 pending.append(int(cur.lastrowid))
             self.conn.commit()
-        return {"pending": pending, "skipped": skipped}
+        return {"pending": pending, "skipped": skipped, "privacy_redactions": redactions}
 
     def list_candidates(self, status: str = "pending", agent_id: str | None = None, limit: int = 50) -> list[dict]:
         sql = "SELECT * FROM memory_candidates WHERE status=?"
@@ -173,6 +180,7 @@ class MemoryStore:
             "confidence": cand.get("confidence", 0.8),
             "shared": bool(cand.get("shared")),
             "source_ticket": cand.get("source_ticket", ""),
+            "privacy_hits": cand.get("privacy_hits", ""),
         }
         written = self.add_candidates([payload], cand["agent_id"])
         learned_ids = written["inserted"] + written["updated"] + written.get("forked", [])
@@ -219,6 +227,14 @@ class MemoryStore:
                 continue
         return ids
 
+    @staticmethod
+    def _privacy_hits_text(hits) -> str:
+        if not hits:
+            return ""
+        if isinstance(hits, str):
+            return hits
+        return ",".join(str(h) for h in hits if h)
+
     # ------------------------------------------------------------- 版本历史
     def _snapshot_memory(self, memory_id: int, reason: str, actor_id: str = "system") -> int | None:
         row = self._execute("SELECT * FROM memories WHERE id=?", (int(memory_id),)).fetchone()
@@ -230,8 +246,8 @@ class MemoryStore:
             """INSERT INTO memory_versions
                (memory_id, version, type, scope, content, example, agent_id, shared, source_ticket,
                 confidence, supersedes, status, hit_count, last_used_at, status_changed_at,
-                original_created_at, snapshot_reason, actor_id, created_at)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                original_created_at, privacy_hits, snapshot_reason, actor_id, created_at)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (
                 int(item["id"]),
                 int(item.get("version") or 1),
@@ -249,6 +265,7 @@ class MemoryStore:
                 item.get("last_used_at", ""),
                 item.get("status_changed_at", ""),
                 item.get("created_at", ""),
+                item.get("privacy_hits", ""),
                 reason,
                 actor_id,
                 now,
@@ -325,10 +342,15 @@ class MemoryStore:
         inserted: list[int] = []
         updated: list[int] = []
         forked: list[int] = []
+        redactions: list[dict] = []
         with self._lock:
             try:
                 for cand in candidates or []:
                     cand = normalize_candidate(cand)
+                    cand, privacy_hits = redact_candidate(cand)
+                    if privacy_hits:
+                        cand["privacy_hits"] = privacy_hits
+                        redactions.append({"content": cand.get("content", ""), "hits": privacy_hits})
                     cand.setdefault("agent_id", agent_id)
                     cand.setdefault("status", "active")
                     cand.setdefault("shared", False)
@@ -350,7 +372,7 @@ class MemoryStore:
                 self.conn.rollback()
                 log.exception("写入记忆候选失败，已回滚整批（agent=%s）", agent_id)
                 raise
-        return {"inserted": inserted, "updated": updated, "forked": forked}
+        return {"inserted": inserted, "updated": updated, "forked": forked, "privacy_redactions": redactions}
 
     def _must_fork(self, existing: dict, agent_id: str) -> bool:
         """团队共享记忆不允许被他人的一次编辑原地改写。
@@ -456,8 +478,8 @@ class MemoryStore:
             """INSERT INTO memories
                (type, scope, content, example, agent_id, shared, embedding, embedding_dim,
                 source_ticket, confidence, version, supersedes, status, hit_count, last_used_at,
-                status_changed_at, created_at)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                status_changed_at, privacy_hits, created_at)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (
                 cand["type"],
                 cand["scope"],
@@ -475,6 +497,7 @@ class MemoryStore:
                 0,
                 "",
                 now,
+                self._privacy_hits_text(cand.get("privacy_hits")),
                 now,
             ),
         )
@@ -492,7 +515,7 @@ class MemoryStore:
         self._execute(
             """UPDATE memories
                SET content=?, example=?, confidence=?, version=version+1, source_ticket=?,
-                   embedding=?, embedding_dim=?
+                   embedding=?, embedding_dim=?, privacy_hits=?
                WHERE id=?""",
             (
                 cand["content"],
@@ -501,6 +524,7 @@ class MemoryStore:
                 cand.get("source_ticket", ""),
                 vec.tobytes(),
                 int(vec.size),
+                self._privacy_hits_text(cand.get("privacy_hits")),
                 existing["id"],
             ),
         )
@@ -1087,7 +1111,7 @@ class MemoryStore:
     # ------------------------------------------------------------- 展示
     def list_by_status(self, agent_id: str, status: str = "active", limit: int = 100) -> list[dict]:
         rows = self._execute(
-            """SELECT id, type, scope, content, confidence, version, hit_count, shared, status,
+            """SELECT id, type, scope, content, confidence, version, hit_count, shared, status, privacy_hits,
                       last_used_at, status_changed_at, created_at
                FROM memories
                WHERE status=? AND (agent_id=? OR shared=1)
@@ -1099,7 +1123,7 @@ class MemoryStore:
 
     def list_active(self, agent_id: str) -> list[dict]:
         rows = self._execute(
-            """SELECT id, type, scope, content, confidence, version, hit_count, shared
+            """SELECT id, type, scope, content, confidence, version, hit_count, shared, privacy_hits
                FROM memories
                WHERE status='active' AND (agent_id=? OR shared=1)
                ORDER BY id""",

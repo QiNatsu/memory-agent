@@ -19,38 +19,41 @@ import pandas as pd  # noqa: E402
 
 from app import build_agent  # noqa: E402
 from app.config import Settings  # noqa: E402
+from app.privacy import PRIVACY_LABELS  # noqa: E402
 from app.report import build_report, render_markdown  # noqa: E402
 
 st.set_page_config(page_title="记忆回响 · 客服工作台", page_icon="🎧", layout="wide")
 
 CSS = """
 <style>
-@import url('https://fonts.googleapis.com/css2?family=Fira+Code:wght@400;500;600;700&family=Fira+Sans:wght@300;400;500;600;700&display=swap');
-
-/* Data-Dense Dashboard tokens：专业深蓝 + 蓝色 CTA，无渐变无毛玻璃。
+/* Data-Dense Dashboard tokens：克制中性色 + 蓝色 CTA，无渐变无毛玻璃。
    数据类文本统一走等宽（--font-mono），避免置信度/score 列宽度跳动。 */
 :root {
   --color-primary:#0F172A; --color-on-primary:#FFFFFF;
   --color-secondary:#334155; --color-accent:#0369A1;
-  --color-background:#F8FAFC; --color-foreground:#020617;
-  --color-card:#FFFFFF; --color-muted:#E8ECF1; --color-muted-fg:#556274;
-  --color-border:#E2E8F0; --color-destructive:#DC2626; --color-ring:#0369A1;
-  --font-sans:"Fira Sans","HarmonyOS Sans SC","PingFang SC","Microsoft YaHei",sans-serif;
-  --font-mono:"Fira Code","SFMono-Regular",Consolas,monospace;
+  --color-background:#F6F8FB; --color-foreground:#020617;
+  --color-card:#FFFFFF; --color-muted:#EEF2F6; --color-muted-fg:#526173;
+  --color-border:#DDE5EE; --color-destructive:#DC2626; --color-ring:#0369A1;
+  --font-sans:"Inter","HarmonyOS Sans SC","PingFang SC","Microsoft YaHei",system-ui,sans-serif;
+  --font-mono:"SFMono-Regular","Cascadia Code",Consolas,monospace;
   /* density 8/10：8-32px 栅格 */
   --space-1:4px; --space-2:8px; --space-3:12px; --space-4:16px; --space-6:24px; --space-8:32px;
-  --radius-sm:4px; --radius:6px; --radius-lg:10px;
-  --card-padding:12px; --table-row-height:36px; --header-height:56px;
-  --shadow-sm:0 1px 2px rgba(2,6,23,.06); --shadow:0 1px 3px rgba(2,6,23,.10);
+  --radius-sm:4px; --radius:6px; --radius-lg:8px;
+  --card-padding:12px; --table-row-height:36px; --header-height:52px;
+  --shadow-sm:0 1px 2px rgba(2,6,23,.05); --shadow:0 8px 24px rgba(15,23,42,.07);
 }
-html, body, [class*="css"] { font-family:var(--font-sans); }
+html, body, [class*="css"] { font-family:var(--font-sans); color:var(--color-foreground); }
 .stApp { background:var(--color-background); }
-.block-container { max-width:1320px; padding-top:52px; padding-bottom:var(--space-8); }
+header[data-testid="stHeader"] { background:transparent; height:0; }
+div[data-testid="stToolbar"], div[data-testid="stDecoration"] { display:none; }
+.block-container { max-width:1440px; padding-top:22px; padding-bottom:var(--space-8); }
 
-/* 顶栏：从 26px 大 hero 压成一条 56px 状态栏，首屏留给数据 */
+/* 顶栏：紧凑应用栏，首屏留给客服输入和数据状态 */
 .topbar { display:flex; align-items:center; justify-content:space-between; gap:var(--space-4);
-  min-height:var(--header-height); background:var(--color-primary); color:var(--color-on-primary);
-  border-radius:var(--radius-lg); padding:var(--space-3) var(--space-4); margin-bottom:var(--space-4); }
+  min-height:var(--header-height); background:var(--color-card); color:var(--color-foreground);
+  border:1px solid var(--color-border); border-left:4px solid var(--color-accent);
+  border-radius:var(--radius-lg); padding:10px 14px; margin-bottom:var(--space-3);
+  box-shadow:var(--shadow); }
 /* 顶栏布局必须保证标题永远完整：左侧组只收缩到标题宽度以上（min-content），
    收缩压力全部由副标题（ellipsis）吸收；仍放不下时整根顶栏换行（flex-wrap），
    而不是让 pill 组盖住标题。旧版 topbar-l 用 min-width:0 允许收缩到 0，
@@ -58,16 +61,23 @@ html, body, [class*="css"] { font-family:var(--font-sans); }
 .topbar { flex-wrap:wrap; }
 .topbar-l { display:flex; align-items:center; gap:var(--space-3);
   flex:1 1 auto; min-width:min-content; }
+.brand-mark { width:30px; height:30px; display:inline-flex; align-items:center; justify-content:center;
+  border-radius:var(--radius); background:#E0F2FE; color:var(--color-accent); flex:none; }
 .topbar h1 { margin:0; padding:0 !important; font-size:1.05rem; font-weight:600;
-  letter-spacing:.2px; white-space:nowrap; flex:0 0 auto; line-height:1.35; }
+  letter-spacing:0; white-space:nowrap; flex:0 0 auto; line-height:1.35; color:#0B1220; }
 .topbar h1 a, .topbar h1 span[data-testid] { display:none !important; }
-.topbar .sub { color:#94A3B8; font-size:.8rem; white-space:nowrap; overflow:hidden;
+.topbar .sub { color:var(--color-muted-fg); font-size:.8rem; white-space:nowrap; overflow:hidden;
   text-overflow:ellipsis; flex:0 1 auto; min-width:0; }
 .topbar-r { display:flex; align-items:center; gap:var(--space-2); flex:0 0 auto; }
-@media (max-width: 760px) { .topbar .sub { display:none; } }
+@media (max-width: 760px) {
+  .block-container { padding-top:14px; }
+  .topbar { align-items:flex-start; }
+  .topbar .sub { display:none; }
+  .topbar-r { width:100%; justify-content:flex-start; flex-wrap:wrap; }
+}
 .pill { display:inline-flex; align-items:center; gap:6px; padding:3px 10px; border-radius:999px;
   font-size:.75rem; font-weight:500; font-family:var(--font-mono);
-  background:rgba(255,255,255,.10); border:1px solid rgba(255,255,255,.18); color:#E2E8F0; }
+  background:#F8FAFC; border:1px solid var(--color-border); color:#334155; }
 .pill .dot { width:7px; height:7px; border-radius:50%; flex:none; }
 
 .card { background:var(--color-card); border:1px solid var(--color-border); border-radius:var(--radius-lg);
@@ -119,15 +129,30 @@ html, body, [class*="css"] { font-family:var(--font-sans); }
 .confbar i.warn { background:#B45309; }
 .confbar i.low { background:var(--color-destructive); }
 
-.stTabs [data-baseweb="tab-list"] { gap:var(--space-1); background:var(--color-card);
-  border:1px solid var(--color-border); padding:var(--space-1); border-radius:var(--radius); }
-.stTabs [data-baseweb="tab"] { border-radius:var(--radius-sm); padding:6px 14px; font-weight:500; font-size:.85rem; }
-.stTabs [aria-selected="true"] { background:var(--color-primary); color:#fff !important; }
+.stTabs [data-baseweb="tab-list"] { gap:var(--space-1); width:fit-content; max-width:100%;
+  background:#FFFFFF; border:1px solid var(--color-border); padding:4px; border-radius:var(--radius-lg);
+  box-shadow:var(--shadow-sm); }
+.stTabs [data-baseweb="tab"] { border-radius:var(--radius-lg) !important; padding:7px 14px; height:34px;
+  font-weight:500; font-size:.88rem; color:#475569; }
+.stTabs [data-baseweb="tab"] p { font-size:.88rem; line-height:1.2; white-space:nowrap; }
+.stTabs [aria-selected="true"] { background:#E0F2FE; color:#075985 !important;
+  border-radius:var(--radius-lg) !important; box-shadow:inset 0 0 0 1px #BAE6FD; }
+.stTabs button[aria-selected="true"], .stTabs [aria-selected="true"] > div {
+  border-radius:var(--radius-lg) !important;
+}
+.stTabs [aria-selected="true"] p { color:#075985 !important; font-weight:600; }
+.stTabs [data-baseweb="tab-border"], .stTabs [data-baseweb="tab-highlight"] { display:none; }
+.stTabs [data-baseweb="tab-panel"] { padding-top:var(--space-4); }
 .stButton > button { border-radius:var(--radius); font-weight:500; font-size:.85rem;
-  border:1px solid var(--color-border); box-shadow:none; transition:background 150ms ease,border-color 150ms ease; }
+  min-height:36px; border:1px solid var(--color-border); box-shadow:none;
+  transition:background 150ms ease,border-color 150ms ease,transform 150ms ease; }
 .stButton > button[kind="primary"] { background:var(--color-accent); border-color:var(--color-accent); color:#fff; }
 .stButton > button[kind="primary"]:hover { background:#025986; border-color:#025986; }
 .stButton > button:not([kind="primary"]):hover { background:var(--color-muted); border-color:#CBD5E1; }
+.stTextArea textarea, .stTextInput input, .stSelectbox [data-baseweb="select"] {
+  border-radius:var(--radius) !important;
+}
+.stTextArea textarea { line-height:1.55; }
 /* 可见焦点环：键盘可达性，不移除 outline */
 .stButton > button:focus-visible, .stTabs [data-baseweb="tab"]:focus-visible,
 input:focus-visible, textarea:focus-visible { outline:2px solid var(--color-ring); outline-offset:2px; }
@@ -203,6 +228,7 @@ _ICON_PATHS = {
     "download": '<path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/><path d="M7 10l5 5 5-5"/><path d="M12 15V3"/>',
     "info": '<circle cx="12" cy="12" r="9"/><path d="M12 16v-4M12 8h.01"/>',
     "user": '<path d="M20 21v-2a4 4 0 00-4-4H8a4 4 0 00-4 4v2"/><circle cx="12" cy="7" r="4"/>',
+    "clock": '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
 }
 
 
@@ -263,7 +289,7 @@ def render_topbar(agent_id: str = "", offline: bool = True, mem_total: int = 0) 
         f"""
 <div class="topbar">
   <div class="topbar-l">
-    {icon("headset", "#FFFFFF", 20)}
+    <span class="brand-mark">{icon("headset", "#0369A1", 18)}</span>
     <h1>记忆回响 · 客服工作台</h1>
     <span class="sub">拟稿 → 采纳/编辑 → 评分 → 记忆沉淀</span>
   </div>
@@ -354,6 +380,10 @@ def memory_row(m: dict, score: float | None = None, show_id: bool = False) -> st
         meta.append(f'<span>v{int(m["version"])}</span>')
     if m.get("hit_count") is not None:
         meta.append(f'<span>命中 {int(m["hit_count"])}</span>')
+    privacy_hits = [p.strip() for p in str(m.get("privacy_hits") or "").split(",") if p.strip()]
+    if privacy_hits:
+        labels = "、".join(PRIVACY_LABELS.get(p, p) for p in privacy_hits)
+        meta.append(f"<span>已脱敏 {esc(labels)}</span>")
     meta.append(f"<span>{esc(owner)}</span>")
     reason = ""
     if m.get("_reason"):

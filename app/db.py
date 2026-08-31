@@ -24,6 +24,7 @@ CREATE TABLE IF NOT EXISTS memories (
   hit_count INTEGER DEFAULT 0,
   last_used_at TEXT,
   status_changed_at TEXT,
+  privacy_hits TEXT,
   created_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_memories_scope ON memories(scope, status);
@@ -82,6 +83,7 @@ CREATE TABLE IF NOT EXISTS memory_candidates (
   reviewer_id TEXT,
   review_note TEXT,
   memory_ids TEXT,
+  privacy_hits TEXT,
   created_at TEXT NOT NULL,
   reviewed_at TEXT
 );
@@ -119,6 +121,7 @@ CREATE TABLE IF NOT EXISTS memory_versions (
   last_used_at TEXT,
   status_changed_at TEXT,
   original_created_at TEXT,
+  privacy_hits TEXT,
   snapshot_reason TEXT,
   actor_id TEXT,
   created_at TEXT NOT NULL,
@@ -143,6 +146,14 @@ def init_db(conn: sqlite3.Connection) -> None:
     columns = {row[1] for row in conn.execute("PRAGMA table_info(memories)").fetchall()}
     if "status_changed_at" not in columns:
         conn.execute("ALTER TABLE memories ADD COLUMN status_changed_at TEXT")
+    if "privacy_hits" not in columns:
+        conn.execute("ALTER TABLE memories ADD COLUMN privacy_hits TEXT")
+    candidate_columns = {row[1] for row in conn.execute("PRAGMA table_info(memory_candidates)").fetchall()}
+    if candidate_columns and "privacy_hits" not in candidate_columns:
+        conn.execute("ALTER TABLE memory_candidates ADD COLUMN privacy_hits TEXT")
+    version_columns = {row[1] for row in conn.execute("PRAGMA table_info(memory_versions)").fetchall()}
+    if version_columns and "privacy_hits" not in version_columns:
+        conn.execute("ALTER TABLE memory_versions ADD COLUMN privacy_hits TEXT")
     session_columns = {row[1] for row in conn.execute("PRAGMA table_info(sessions)").fetchall()}
     if session_columns and "order_id" not in session_columns:
         conn.execute("ALTER TABLE sessions ADD COLUMN order_id TEXT")

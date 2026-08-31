@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from datetime import datetime
 
+from .privacy import PRIVACY_LABELS
+
 
 def build_report(memory, agent_id: str, offline: bool | None = None) -> dict:
     """收集报告数据（不写文件，便于 UI 展示与下载）。"""
@@ -14,11 +16,18 @@ def build_report(memory, agent_id: str, offline: bool | None = None) -> dict:
     by_scope: dict = {}
     total_hits = 0
     conf_sum = 0.0
+    privacy_by_type: dict = {}
+    privacy_memory_count = 0
     for m in mems:
         by_type[m["type"]] = by_type.get(m["type"], 0) + 1
         by_scope[m["scope"]] = by_scope.get(m["scope"], 0) + 1
         total_hits += int(m.get("hit_count", 0))
         conf_sum += float(m.get("confidence", 0))
+        hits = [p.strip() for p in str(m.get("privacy_hits") or "").split(",") if p.strip()]
+        if hits:
+            privacy_memory_count += 1
+            for h in hits:
+                privacy_by_type[h] = privacy_by_type.get(h, 0) + 1
     return {
         "generated_at": datetime.now().isoformat(timespec="seconds"),
         "agent_id": agent_id,
@@ -28,6 +37,10 @@ def build_report(memory, agent_id: str, offline: bool | None = None) -> dict:
         "by_scope": by_scope,
         "avg_confidence": round(conf_sum / len(mems), 2) if mems else 0.0,
         "total_hits": total_hits,
+        "privacy": {
+            "redacted_memory_count": privacy_memory_count,
+            "by_type": privacy_by_type,
+        },
         "feedback": fb,
         "recent_feedback": recent,
         "memories": mems,
@@ -51,14 +64,22 @@ def render_markdown(data: dict) -> str:
     lines.append(f"- 场景分布：{data['by_scope'] or '（空）'}")
     lines.append(f"- 平均置信度：**{data['avg_confidence']}**")
     lines.append(f"- 累计使用（命中）次数：**{data['total_hits']}**")
+    privacy = data.get("privacy") or {}
+    privacy_types = {
+        PRIVACY_LABELS.get(k, k): v
+        for k, v in (privacy.get("by_type") or {}).items()
+    }
+    lines.append(f"- 已脱敏记忆：**{privacy.get('redacted_memory_count', 0)}** 条；类型分布：{privacy_types or '（无）'}")
     lines.append("")
     if data["memories"]:
         lines.append("### 记忆明细")
-        lines.append("| ID | 类型 | 归属 | 内容 | 置信度 | 版本 | 命中 |")
-        lines.append("|---|---|---|---|---|---|---|")
+        lines.append("| ID | 类型 | 归属 | 内容 | 脱敏 | 置信度 | 版本 | 命中 |")
+        lines.append("|---|---|---|---|---|---|---|---|")
         for m in data["memories"]:
             owner = "团队" if m.get("shared") else "个人"
-            lines.append(f"| {m['id']} | {m['type']} | {owner} | {m['content']} | {m.get('confidence', 0):.2f} | {m.get('version', 1)} | {m.get('hit_count', 0)} |")
+            privacy_hits = [p.strip() for p in str(m.get("privacy_hits") or "").split(",") if p.strip()]
+            privacy_text = "、".join(PRIVACY_LABELS.get(p, p) for p in privacy_hits) if privacy_hits else "-"
+            lines.append(f"| {m['id']} | {m['type']} | {owner} | {m['content']} | {privacy_text} | {m.get('confidence', 0):.2f} | {m.get('version', 1)} | {m.get('hit_count', 0)} |")
     lines.append("")
     lines.append("## 二、顾客反馈")
     fb = data["feedback"]
